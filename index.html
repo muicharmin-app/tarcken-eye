@@ -15,7 +15,15 @@
   <main id="main">
     <section id="view">
       <video id="video" autoplay playsinline muted></video>
-      <div id="status" aria-live="polite">準備しています</div>
+      <header id="top">
+        <div id="status" aria-live="polite">準備しています</div>
+        <button id="endBtn" type="button">おわる</button>
+      </header>
+      <!-- 終わったあとの画面 -->
+      <button id="endCover" type="button" hidden>
+        <span id="endMsg">おわりました</span>
+        <small id="endSub">画面をさわると<br>はじめます</small>
+      </button>
     </section>
     <nav id="family"></nav>
   </main>
@@ -47,6 +55,19 @@
     <label>お父さんの呼び方（例：お父さん）
       <input id="sName" type="text" autocomplete="off" placeholder="空欄でもよい">
     </label>
+    <fieldset>
+      <legend>使いすぎ防止（料金の目安：1分 約8円で計算）</legend>
+      <label>1回に続けて使える時間（分）
+        <input id="sSessionMin" type="number" min="1" max="120" inputmode="numeric" placeholder="15">
+      </label>
+      <label>1日に使える時間（分）
+        <input id="sDailyMin" type="number" min="1" max="600" inputmode="numeric" placeholder="30">
+      </label>
+      <label>1か月に使える時間（分）
+        <input id="sMonthMin" type="number" min="1" max="6000" inputmode="numeric" placeholder="300">
+      </label>
+      <p id="sUsage" class="note"></p>
+    </fieldset>
     <label>会話するAI（ふつうは「自動」のまま）
       <select id="sModel"><option value="">自動で選ぶ</option></select>
     </label>
@@ -55,7 +76,7 @@
       <button id="sSave" type="button">保存して始める</button>
       <button id="sTest" type="button">送り先をテスト</button>
     </div>
-    <p class="note">この設定画面は、画面のいちばん上（文字のところ）を4秒ほど長押しすると開きます。</p>
+    <p class="note">この設定画面は、画面のいちばん上の文字（「聞いています」など）を4秒ほど長押しすると開きます。</p>
   </section>
 
   <script src="app.js"></script>

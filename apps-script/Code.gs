@@ -33,9 +33,10 @@ function doPost(e) {
     if (!to) return text_('no address');
 
     const when = Utilities.formatDate(new Date(data.time || Date.now()), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
-    const blob = Utilities.newBlob(Utilities.base64Decode(data.image || ''), 'image/jpeg', `見て話す_${when.replace(/[: ]/g, '-')}.jpg`);
-
-    const file = folder_().createFile(blob);
+    const blob = data.image
+      ? Utilities.newBlob(Utilities.base64Decode(data.image), 'image/jpeg', `見て話す_${when.replace(/[: ]/g, '-')}.jpg`)
+      : null;
+    const file = blob ? folder_().createFile(blob) : null;
 
     const subject = (data.test ? '【テスト】' : '') + `お父さんから「${data.to || ''}に聞く」が届きました（${when}）`;
     const body = [
@@ -48,10 +49,11 @@ function doPost(e) {
       data.answer || '（なし）',
       '',
       '■ 写真（ドライブに保存）',
-      file.getUrl(),
+      file ? file.getUrl() : '（写真なし：カメラが止まっていました）',
     ].join('\n');
 
-    const opts = { attachments: [blob], name: '見て話す' };
+    const opts = { name: '見て話す' };
+    if (blob) opts.attachments = [blob];
     if (ALWAYS_CC && ALWAYS_CC !== to) opts.cc = ALWAYS_CC;
     MailApp.sendEmail(to, subject, body, opts);
     return text_('ok');

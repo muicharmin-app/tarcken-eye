@@ -17,6 +17,10 @@ const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativel
 const OCR_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash'];
 const VOICE = 'Kore';
 const IDLE_MS = 3 * 60 * 1000;     // 3分なにも話さなければ休む（料金の節約）
+const SLEEP_STOP_MS = 10 * 60 * 1000; // 休んだまま10分たったら、完全に終わる
+const YEN_PER_MIN = 8;             // 料金の目安（多めに見積もり）
+// 使いすぎ防止のふつうの値（設定画面で変えられる）
+const DEFAULT_SESSION_MIN = 15, DEFAULT_DAILY_MIN = 30, DEFAULT_MONTH_MIN = 300;
 const WAKE_LEVEL = 0.05;           // 休んでいるときに「声がした」とみなす音の大きさ
 const FRAME_MS = 1000;             // カメラ画像を送る間隔
 const FRAME_MAX = 768;             // ライブで送る画像の長い辺（ピクセル）
@@ -47,6 +51,7 @@ const st = {
   preRoll: [],               // 休み中の直近の音（起きたときに最初の言葉が切れないように）
   answer: '', answers: [], questions: [],
   frameTimer: null, idleTimer: null, wakeLock: null,
+  ended: false, sleepAt: 0, sessionMs: 0, warned: false,
   lastError: '',
 };
 
@@ -119,6 +124,13 @@ function say(text) {
 async function start() {
   renderFamily();
   if (!S.key || location.hash === '#settings') { openSettings(); return; }
+  const over = overLimit();
+  if (over) { stopAll(over); return; }
+  st.ended = false;
+  st.sessionMs = 0;
+  st.warned = false;
+  $('endCover').hidden = true;
+  $('endBtn').hidden = false;
 
   if (!st.ctx) st.ctx = new AudioContext();
   if (st.ctx.state === 'suspended') {
@@ -263,6 +275,9 @@ function systemPrompt() {
 - 薬・お金・契約など大事な判断が要るときは「念のため家族にも聞いてみましょうか」と勧める。
 - ${you}が「（家族の名前）に聞きたい」「（名前）に電話して」などと言ったら、その名前で call_family を呼ぶ。名前が分からなければ、だれにかけるか一言で聞く。
 
+【おわり】
+- ${you}が「おわり」「もういい」「おしまい」「とめて」など、使うのをやめたいと言ったら、「はい、終わります」とだけ言って end_session を呼ぶ。
+
 【はじめ】
 - 「（はじまり）」という合図が来たら「はい、見えています。どうぞ。」とだけ言う。`;
 }
@@ -276,6 +291,11 @@ const TOOLS = [{
         type: 'OBJECT',
         properties: { focus: { type: 'STRING', description: '特に知りたいこと（例：診察の日時、支払いの期限）。なければ空。' } },
       },
+    },
+    {
+      name: 'end_session',
+      description: 'アプリを終わらせて、カメラとマイクを止める。ユーザーが終わりにしたいと言ったときに使う。',
+      parameters: { type: 'OBJECT', properties: {} },
     },
     {
       name: 'call_family',
@@ -497,6 +517,12 @@ async function handleTool(fc) {
       st.lastActivity = Date.now();
       if (st.ready && !st.sources.size) setStatus('聞いています');
     }
+  } else if (fc.name === 'end_session') {
+    reply({ result: '終わります。' });
+    // AIの「はい、終わります」を最後まで聞かせてから止める
+    const t0 = Date.now();
+    const waitEnd = () => (st.sources.size && Date.now() - t0 < 5000) ? setTimeout(waitEnd, 200) : stopAll('user');
+    setTimeout(waitEnd, 600);
   } else if (fc.name === 'call_family') {
     const fam = family();
     const want = ((fc.args && fc.args.name) || '').replace(/\s|さん|ちゃん|くん/g, '');
@@ -614,17 +640,64 @@ async function sendToHook(data) {
   ]);
 }
 
-// ---------- 休む・起きる（料金の節約） ----------
+// ---------- 使った時間の記録と、使いすぎ防止 ----------
+const limits = () => ({
+  session: (+S.sessionMin || DEFAULT_SESSION_MIN) * 60000,
+  day: (+S.dailyMin || DEFAULT_DAILY_MIN) * 60000,
+  month: (+S.monthMin || DEFAULT_MONTH_MIN) * 60000,
+});
+function usage() {
+  const now = new Date();
+  const day = now.toLocaleDateString('sv-SE'); // 2026-11-28 の形
+  const month = day.slice(0, 7);
+  let u = {};
+  try { u = JSON.parse(localStorage.getItem('mite-usage')) || {}; } catch {}
+  if (u.day !== day) { u.day = day; u.dayMs = 0; }
+  if (u.month !== month) { u.month = month; u.monthMs = 0; }
+  return u;
+}
+function addUsage(ms) {
+  const u = usage();
+  u.dayMs += ms; u.monthMs += ms;
+  try { localStorage.setItem('mite-usage', JSON.stringify(u)); } catch {}
+  return u;
+}
+function overLimit() {
+  const u = usage(), L = limits();
+  if (u.monthMs >= L.month) return 'month';
+  if (u.dayMs >= L.day) return 'day';
+  return null;
+}
+
+// 5秒ごとに見回る
 function checkIdle() {
+  if (st.ended) return;
+  if (st.ready) {
+    addUsage(5000);
+    st.sessionMs += 5000;
+    const over = overLimit();
+    if (over) { stopAll(over); return; }
+    const L = limits();
+    if (st.sessionMs >= L.session) { stopAll('session'); return; }
+    if (!st.warned && st.sessionMs >= L.session - 60000) {
+      st.warned = true;
+      stopPlayback();
+      say('あと1分で、いったん終わります。');
+    }
+  }
+  if (st.sleeping && Date.now() - st.sleepAt > SLEEP_STOP_MS) { stopAll('sleep'); return; }
   if (!st.ready || st.sleeping || st.sources.size) return;
   if (Date.now() - st.lastActivity > IDLE_MS) goSleep();
 }
 function goSleep() {
   st.sleeping = true;
+  st.sleepAt = Date.now();
   st.ready = false;
   stopFrames();
   stopPlayback();
   if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'sleep'); }
+  // 画面をつけっぱなしにするのをやめる（スマホの設定どおりに画面が消え、消えたら完全に止まる）
+  releaseWakeLock();
   setStatus('休んでいます。話しかけると起きます');
   sound.sleep();
 }
@@ -634,19 +707,70 @@ function wake() {
   st.loudCount = 0;
   st.lastActivity = Date.now();
   sound.ready();
+  keepScreenOn();
   connect();
 }
+function releaseWakeLock() {
+  try { if (st.wakeLock) st.wakeLock.release(); } catch {}
+  st.wakeLock = null;
+}
+
+// ---------- 終わる（カメラ・マイク・通信をすべて止める） ----------
+const END_TEXT = {
+  user: ['おわりました', '画面をさわると<br>はじめます', '終わりました。'],
+  sleep: ['おわりました', '画面をさわると<br>はじめます', 'しばらく使わなかったので、終わりました。'],
+  session: ['ひと休み<br>しました', '画面をさわると<br>また はじめます', '長く使ったので、いったん終わりました。続けるときは、画面をさわってください。'],
+  day: ['今日の分は<br>おわりです', '下のボタンで<br>電話はできます', '今日使える時間が終わりました。家族のボタンで電話はできます。'],
+  month: ['今月の分は<br>おわりです', '下のボタンで<br>電話はできます', '今月使える時間が終わりました。家族のボタンで電話はできます。'],
+};
+function stopAll(reason = 'user') {
+  st.ended = true;
+  st.endReason = reason;
+  st.wantOpen = false;
+  st.sleeping = false;
+  st.ready = false;
+  st.greeted = false;
+  st.handle = null;
+  clearTimeout(st.retryTimer);
+  stopFrames();
+  stopPlayback();
+  if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'end'); }
+  if (st.stream) st.stream.getTracks().forEach((t) => t.stop());
+  st.stream = null;
+  $('video').srcObject = null;
+  releaseWakeLock();
+  const [msg, sub, speech] = END_TEXT[reason] || END_TEXT.user;
+  $('endMsg').innerHTML = msg;
+  $('endSub').innerHTML = sub;
+  $('endCover').hidden = false;
+  $('endBtn').hidden = true;
+  setStatus('');
+  sound.sleep();
+  say(speech).then(() => {
+    // ホーム画面から開いたアプリなら、閉じられることがある（閉じられなくても止まっているので大丈夫）
+    if (reason === 'user') { try { window.close(); } catch {} }
+  });
+}
+$('endBtn').addEventListener('click', () => { buzz(200); stopAll('user'); });
+$('endCover').addEventListener('click', async () => {
+  if (longPressed) { longPressed = false; return; }
+  const over = overLimit();
+  if (over) { buzz([100, 80, 100]); say(END_TEXT[over][2]); return; }
+  if (st.ctx && st.ctx.state === 'suspended') { try { await st.ctx.resume(); } catch {} }
+  buzz(80);
+  start();
+});
 
 // 画面を離れたら止め、戻ったら再開する
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden) {
-    if (!st.wantOpen) return;
+    if (!st.wantOpen || st.ended) return;
     st.hiddenPaused = true;
     st.ready = false;
     stopFrames();
     stopPlayback();
     if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'hidden'); }
-  } else if (st.hiddenPaused) {
+  } else if (st.hiddenPaused && !st.ended) {
     st.hiddenPaused = false;
     st.sleeping = false;
     st.lastActivity = Date.now();
@@ -676,6 +800,10 @@ function openSettings() {
     $('sFamPhone' + i).value = p.phone || '';
   }
   $('sName').value = S.name || '';
+  $('sSessionMin').value = S.sessionMin || '';
+  $('sDailyMin').value = S.dailyMin || '';
+  $('sMonthMin').value = S.monthMin || '';
+  showUsage();
   $('sInfo').textContent = st.lastError ? `最後のエラー：${st.lastError}` : '';
   $('settings').hidden = false;
   fillModels();
@@ -696,6 +824,16 @@ async function fillModels() {
     $('sInfo').textContent = 'APIキーを確かめられませんでした：' + (e.message || e);
   } finally { S.key = keep; }
 }
+function showUsage() {
+  const u = usage(), L = limits();
+  const m = (ms) => Math.round(ms / 60000);
+  $('sUsage').textContent =
+    `今日：${m(u.dayMs)}分（約${m(u.dayMs) * YEN_PER_MIN}円）／ 今月：${m(u.monthMs)}分（約${m(u.monthMs) * YEN_PER_MIN}円）。` +
+    `上限どおりに毎日使っても、1か月 最大 約${m(L.month) * YEN_PER_MIN}円です。`;
+}
+['sSessionMin', 'sDailyMin', 'sMonthMin'].forEach((id) => $(id).addEventListener('input', () => {
+  const keep = S; S = readForm(); showUsage(); S = keep;
+}));
 function readForm() {
   return {
     ...S,
@@ -708,6 +846,9 @@ function readForm() {
     })),
     name: $('sName').value.trim(),
     model: $('sModel').value,
+    sessionMin: parseInt($('sSessionMin').value, 10) || '',
+    dailyMin: parseInt($('sDailyMin').value, 10) || '',
+    monthMin: parseInt($('sMonthMin').value, 10) || '',
   };
 }
 $('sKey').addEventListener('change', fillModels);
@@ -739,14 +880,16 @@ $('sTest').addEventListener('click', async () => {
 });
 
 // 画面上の文字を4秒長押しで設定を開く
-(() => {
+// （終わった画面でも、まん中の文字を4秒長押しで開く）
+let longPressed = false;
+for (const el of [$('status'), $('endCover')]) {
   let t = null;
-  const el = $('status');
-  const down = () => { t = setTimeout(() => { buzz(300); openSettings(); }, 4000); };
-  const up = () => clearTimeout(t);
-  el.addEventListener('pointerdown', down);
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach((e) => el.addEventListener(e, up));
-})();
+  el.addEventListener('pointerdown', () => {
+    longPressed = false;
+    t = setTimeout(() => { longPressed = true; buzz(300); openSettings(); }, 4000);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((e) => el.addEventListener(e, () => clearTimeout(t)));
+}
 
 
 // ---------- 小さな道具 ----------
