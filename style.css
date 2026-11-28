@@ -1,0 +1,73 @@
+:root {
+  --bg: #000;
+  --fg: #fff;
+  --accent: #ffd400;     /* 弱視でも見やすい黄色 */
+  --accent-fg: #000;
+  --busy: #00d0ff;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%;
+  background: var(--bg); color: var(--fg);
+  font-family: system-ui, "Noto Sans JP", sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  overscroll-behavior: none;
+}
+#main { display: flex; flex-direction: column; height: 100dvh; }
+#view { position: relative; flex: 1 1 60%; overflow: hidden; }
+#video { width: 100%; height: 100%; object-fit: cover; display: block; }
+#status {
+  position: absolute; left: 0; right: 0; top: 0;
+  padding: max(env(safe-area-inset-top), 12px) 16px 16px;
+  font-size: clamp(32px, 9vw, 56px); font-weight: 800; line-height: 1.2;
+  text-align: center;
+  background: rgba(0,0,0,.72);
+}
+#status.talking { color: var(--busy); }
+#status.error { color: #ff6b6b; }
+#family {
+  flex: 0 0 26%;
+  display: grid; gap: 6px; padding: 6px;
+  padding-bottom: max(env(safe-area-inset-bottom), 6px);
+  grid-template-columns: 1fr 1fr;
+}
+#family.n1 { grid-template-columns: 1fr; }
+#family.n3 > button:last-child { grid-column: 1 / -1; }
+#family button, #startCover {
+  border: 0; margin: 0; cursor: pointer; border-radius: 14px;
+  font-family: inherit; font-weight: 900;
+  background: var(--accent); color: var(--accent-fg);
+}
+#family button { font-size: clamp(30px, 9vw, 56px); line-height: 1.1; min-height: 0; }
+#family.n1 button { font-size: clamp(40px, 12vw, 72px); }
+#family button:active, #family button.busy { background: #fff; }
+#startCover {
+  position: fixed; inset: 0; z-index: 10; border-radius: 0;
+  font-size: clamp(48px, 14vw, 96px); line-height: 1.2;
+}
+
+#settings {
+  position: fixed; inset: 0; z-index: 20; overflow-y: auto;
+  background: #111; padding: 16px 16px 48px;
+  user-select: text; font-size: 18px;
+}
+#settings h1 { font-size: 26px; margin: 8px 0 12px; }
+#settings label { display: block; margin: 18px 0; font-weight: 700; }
+#settings input, #settings select {
+  display: block; width: 100%; margin-top: 6px;
+  font-size: 20px; padding: 12px;
+  background: #000; color: #fff; border: 2px solid #666; border-radius: 8px;
+}
+#settings fieldset { border: 2px solid #444; border-radius: 10px; margin: 18px 0; padding: 8px 12px 12px; }
+#settings legend { font-weight: 700; padding: 0 4px; }
+#settings .fam { display: flex; gap: 8px; }
+#settings .fam input { flex: 1 1 50%; min-width: 0; }
+#settings .row { display: flex; gap: 12px; flex-wrap: wrap; }
+#settings .row button {
+  flex: 1 1 140px; font-size: 20px; font-weight: 800; padding: 16px;
+  border: 0; border-radius: 10px; background: var(--accent); color: #000;
+}
+#settings .row button + button { background: #ddd; }
+#settings .note { color: #bbb; font-size: 16px; line-height: 1.5; }
+[hidden] { display: none !important; }

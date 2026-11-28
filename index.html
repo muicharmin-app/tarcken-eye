@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>見て話す</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- いつもの画面 -->
+  <main id="main">
+    <section id="view">
+      <video id="video" autoplay playsinline muted></video>
+      <div id="status" aria-live="polite">準備しています</div>
+    </section>
+    <nav id="family"></nav>
+  </main>
+
+  <!-- 最初の一回だけ：画面をさわって始める（スマホの決まりで必要なとき） -->
+  <button id="startCover" type="button" hidden>画面を<br>さわって<br>始める</button>
+
+  <!-- 設定画面（ご家族用） -->
+  <section id="settings" hidden>
+    <h1>設定（ご家族用）</h1>
+    <p class="note">ここで入れた内容は、このスマホの中だけに保存されます。</p>
+
+    <label>Gemini APIキー（Google AI Studio で作ったもの）
+      <input id="sKey" type="password" autocomplete="off" spellcheck="false">
+    </label>
+    <fieldset>
+      <legend>電話する家族（最大4人。名前がボタンに出ます。空欄の人はボタンが出ません）</legend>
+      <div class="fam"><input id="sFamName0" placeholder="名前（例：ひろあき）"><input id="sFamPhone0" type="tel" placeholder="電話番号"></div>
+      <div class="fam"><input id="sFamName1" placeholder="名前"><input id="sFamPhone1" type="tel" placeholder="電話番号"></div>
+      <div class="fam"><input id="sFamName2" placeholder="名前"><input id="sFamPhone2" type="tel" placeholder="電話番号"></div>
+      <div class="fam"><input id="sFamName3" placeholder="名前"><input id="sFamPhone3" type="tel" placeholder="電話番号"></div>
+    </fieldset>
+    <label>写真の送り先URL（Google Apps Script の「ウェブアプリのURL」）
+      <input id="sHook" type="url" autocomplete="off" spellcheck="false">
+    </label>
+    <label>合言葉（Apps Script 側と同じもの）
+      <input id="sToken" type="text" autocomplete="off" spellcheck="false">
+    </label>
+    <label>お父さんの呼び方（例：お父さん）
+      <input id="sName" type="text" autocomplete="off" placeholder="空欄でもよい">
+    </label>
+    <label>会話するAI（ふつうは「自動」のまま）
+      <select id="sModel"><option value="">自動で選ぶ</option></select>
+    </label>
+    <p id="sInfo" class="note"></p>
+    <div class="row">
+      <button id="sSave" type="button">保存して始める</button>
+      <button id="sTest" type="button">送り先をテスト</button>
+    </div>
+    <p class="note">この設定画面は、画面のいちばん上（文字のところ）を4秒ほど長押しすると開きます。</p>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>

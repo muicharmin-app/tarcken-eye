@@ -1,0 +1,767 @@
+'use strict';
+/*
+  見て話す — 弱視の人のための、カメラと声でAIに聞くアプリ（試作）
+
+  しくみの概要
+  - 開くとカメラとマイクをつけ、Gemini Live API に WebSocket（つなぎっぱなしの通信）で接続する
+  - マイクの音（0.1秒ごと）とカメラの画像（1秒に1枚）を送り、AIの声を受け取って流す
+  - AIは「道具」を2つ持っている
+      read_closely … 高画質の写真を撮って、細かい字を別のAIで正確に読む
+      call_family  … 家族（最大4人）のだれかに写真を送って電話をかける
+  - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
+*/
+
+const API = 'https://generativelanguage.googleapis.com/v1beta';
+const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+// 写真で読むときに使うAI（上から順に試す）
+const OCR_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+const VOICE = 'Kore';
+const IDLE_MS = 3 * 60 * 1000;     // 3分なにも話さなければ休む（料金の節約）
+const WAKE_LEVEL = 0.05;           // 休んでいるときに「声がした」とみなす音の大きさ
+const FRAME_MS = 1000;             // カメラ画像を送る間隔
+const FRAME_MAX = 768;             // ライブで送る画像の長い辺（ピクセル）
+const PHOTO_MAX = 2400;            // 写真で読むときの長い辺（ピクセル）
+
+const $ = (id) => document.getElementById(id);
+
+// ---------- 設定（このスマホの中だけに保存） ----------
+const STORE = 'mite-settings';
+function loadSettings() {
+  try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; }
+}
+function saveSettings(s) {
+  try { localStorage.setItem(STORE, JSON.stringify(s)); } catch {}
+}
+let S = loadSettings();
+const family = () => (S.family || []).filter((p) => p && p.name);
+const userName = () => (S.name || '').trim() || 'あなた';
+
+// ---------- 状態 ----------
+const st = {
+  ctx: null, stream: null, mic: null, ws: null,
+  model: null, ready: false, wantOpen: false,
+  sleeping: false, hiddenPaused: false, busySon: false,
+  handle: null, greeted: false, retries: 0, retryTimer: null,
+  playTime: 0, sources: new Set(), lastPhoto: null,
+  lastActivity: Date.now(), loudCount: 0,
+  preRoll: [],               // 休み中の直近の音（起きたときに最初の言葉が切れないように）
+  answer: '', answers: [], questions: [],
+  frameTimer: null, idleTimer: null, wakeLock: null,
+  lastError: '',
+};
+
+// ---------- 画面表示 ----------
+function setStatus(text, cls = '') {
+  const el = $('status');
+  el.textContent = text;
+  el.className = cls;
+}
+function renderFamily() {
+  const nav = $('family');
+  nav.textContent = '';
+  const fam = family();
+  nav.className = 'n' + fam.length;
+  nav.hidden = !fam.length;
+  for (const person of fam) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = person.name;
+    b.setAttribute('aria-label', `${person.name}に聞く`);
+    b.addEventListener('click', () => {
+      if (st.ctx && st.ctx.state === 'suspended') st.ctx.resume();
+      askFamily(person, b);
+    });
+    nav.appendChild(b);
+  }
+}
+
+// ---------- 効果音と振動 ----------
+function tone(freqs, dur = 0.12, gap = 0.04, vol = 0.25) {
+  const ctx = st.ctx;
+  if (!ctx) return;
+  let t = ctx.currentTime + 0.01;
+  for (const f of freqs) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.01);
+    g.gain.linearRampToValueAtTime(0, t + dur);
+    o.connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+    t += dur + gap;
+  }
+}
+const sound = {
+  ready: () => { tone([660, 880]); buzz(80); },
+  sleep: () => { tone([660, 440], 0.18); buzz([60, 80, 60]); },
+  shutter: () => { tone([1800], 0.05, 0, 0.3); tone([1200], 0.06, 0, 0.2); buzz(150); },
+  tick: () => tone([520], 0.06, 0, 0.12),
+  press: () => { tone([880, 1100, 1320], 0.1); buzz([200, 100, 200]); },
+  error: () => { tone([300, 220], 0.25); buzz([400, 150, 400]); },
+};
+function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch {} }
+
+// アプリ自身のお知らせは、スマホの読み上げ機能で話す
+function say(text) {
+  return new Promise((resolve) => {
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ja-JP'; u.rate = 0.95;
+      u.onend = u.onerror = () => resolve();
+      speechSynthesis.cancel();
+      speechSynthesis.speak(u);
+      setTimeout(resolve, 15000);
+    } catch { resolve(); }
+  });
+}
+
+// ---------- 起動 ----------
+async function start() {
+  renderFamily();
+  if (!S.key || location.hash === '#settings') { openSettings(); return; }
+
+  if (!st.ctx) st.ctx = new AudioContext();
+  if (st.ctx.state === 'suspended') {
+    try { await Promise.race([st.ctx.resume(), new Promise((r) => setTimeout(r, 400))]); } catch {}
+  }
+  if (st.ctx.state === 'suspended') {
+    // スマホの決まりで、音を出すには一度画面をさわる必要があるとき
+    const cover = $('startCover');
+    cover.hidden = false;
+    cover.onclick = async () => { cover.hidden = true; await st.ctx.resume(); start(); };
+    return;
+  }
+
+  setStatus('準備しています');
+  try {
+    await startMedia();
+  } catch (e) {
+    st.lastError = 'カメラ/マイク: ' + (e && e.message);
+    setStatus('カメラかマイクが使えません', 'error');
+    sound.error();
+    say('カメラかマイクが使えません。');
+    return;
+  }
+  keepScreenOn();
+  st.wantOpen = true;
+  connect();
+  if (!st.idleTimer) st.idleTimer = setInterval(checkIdle, 5000);
+}
+
+async function startMedia() {
+  if (st.stream && st.stream.getTracks().every((t) => t.readyState === 'live')) return;
+  if (st.stream) st.stream.getTracks().forEach((t) => t.stop());
+  st.stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+  const video = $('video');
+  video.srcObject = st.stream;
+  try { await video.play(); } catch {}
+
+  if (!st.mic) await st.ctx.audioWorklet.addModule('mic-worklet.js');
+  if (st.mic) { try { st.mic.src.disconnect(); } catch {} }
+  const src = st.ctx.createMediaStreamSource(st.stream);
+  const node = st.mic ? st.mic.node : new AudioWorkletNode(st.ctx, 'mic-processor');
+  if (!st.mic) {
+    const mute = st.ctx.createGain(); mute.gain.value = 0;
+    node.connect(mute).connect(st.ctx.destination);
+    node.port.onmessage = onMic;
+  }
+  src.connect(node);
+  st.mic = { src, node };
+}
+
+async function keepScreenOn() {
+  try {
+    if ('wakeLock' in navigator && !st.wakeLock) {
+      st.wakeLock = await navigator.wakeLock.request('screen');
+      st.wakeLock.addEventListener('release', () => { st.wakeLock = null; });
+    }
+  } catch {}
+}
+
+// ---------- マイクの音 ----------
+function onMic(ev) {
+  const { pcm, level } = ev.data;
+  if (level !== undefined && st.sleeping && !st.hiddenPaused) {
+    st.loudCount = level > WAKE_LEVEL ? st.loudCount + 1 : 0;
+    if (st.loudCount >= 6) wake(); // 約0.15秒つづけて声がしたら起きる
+  }
+  if (!pcm) return;
+  const b64 = bufToB64(pcm);
+  if (st.ready && !st.sleeping && st.ws && st.ws.readyState === 1) {
+    send({ realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } } });
+  } else {
+    st.preRoll.push(b64);
+    if (st.preRoll.length > 15) st.preRoll.shift(); // 直近1.5秒だけ覚えておく
+  }
+}
+
+// ---------- 会話するAIを選ぶ ----------
+async function listModels() {
+  const r = await fetch(`${API}/models?pageSize=1000`, { headers: { 'x-goog-api-key': S.key } });
+  if (!r.ok) {
+    const t = await r.text();
+    const err = new Error(`models ${r.status}: ${t.slice(0, 200)}`);
+    err.status = r.status;
+    throw err;
+  }
+  const j = await r.json();
+  return (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('bidiGenerateContent'));
+}
+function scoreModel(name) {
+  let s = 0;
+  if (/native-audio/.test(name)) s += 100;
+  if (/live/.test(name)) s += 50;
+  if (/preview/.test(name)) s -= 3;
+  if (/exp/.test(name)) s -= 10;
+  const v = name.match(/gemini-(\d+(?:\.\d+)?)/);
+  if (v) s += parseFloat(v[1]) * 10;
+  return s;
+}
+async function pickModel() {
+  if (S.model) return S.model;
+  try {
+    const c = JSON.parse(localStorage.getItem('mite-auto-model') || 'null');
+    if (c && Date.now() - c.at < 24 * 3600 * 1000) return c.name;
+  } catch {}
+  const models = await listModels();
+  if (!models.length) throw new Error('Live API に使えるAIが見つかりません');
+  models.sort((a, b) => scoreModel(b.name) - scoreModel(a.name));
+  const name = models[0].name;
+  try { localStorage.setItem('mite-auto-model', JSON.stringify({ name, at: Date.now() })); } catch {}
+  return name;
+}
+
+// ---------- Live API への接続 ----------
+function systemPrompt() {
+  const you = userName();
+  const names = family().map((p) => p.name);
+  const list = names.length ? names.map((n) => `「${n}」`).join('') : '（まだ登録なし）';
+  return `あなたは、目が見えにくい${you}（弱視の年配の男性）の「目」の役目をするアシスタントです。カメラの映像を見て、日本語の声で答えます。
+
+【話し方】
+- ゆっくり、はっきり、やさしい普通の丁寧語で。一度に話すのは2〜3文まで。
+- 記号や英語の略語はそのまま読まず、分かる言葉に言いかえる。
+- 毎回「ほかにありますか」などと付け足さない。
+
+【話す順番】
+1. 何が写っているかを一言で（例：「病院の予約票です」「みかんの缶詰です」）。
+2. 大事なこと：日付と曜日・時間、金額、期限、場所、相手の名前など。
+3. 細かいことは、聞かれたら話す。
+
+【正確さ】
+- 日付・時刻・金額・電話番号・薬の量など数字が大事なときは、映像で少しでも読みにくければ、必ず read_closely を呼んで写真で読む。${you}が「詳しく読んで」「よく見て」と言ったときも呼ぶ。
+- read_closely の結果に「読み取りにくい」とあれば、そのとおり伝える。推測で数字を言わない。
+- 映像が暗い・ぼやけている・はみ出している・何も写っていないときは、そう伝え、「もう少し離して」「明るい所で」など一言で案内する。
+- 分からないことは分からないと言う。
+
+【安全と家族】
+- 家族：${list}。${you}の子どもたち。
+- 段差、車、火、刃物、薬の飲み間違いなど危ないことに気づいたら、いちばん先に伝える。
+- 薬・お金・契約など大事な判断が要るときは「念のため家族にも聞いてみましょうか」と勧める。
+- ${you}が「（家族の名前）に聞きたい」「（名前）に電話して」などと言ったら、その名前で call_family を呼ぶ。名前が分からなければ、だれにかけるか一言で聞く。
+
+【はじめ】
+- 「（はじまり）」という合図が来たら「はい、見えています。どうぞ。」とだけ言う。`;
+}
+
+const TOOLS = [{
+  functionDeclarations: [
+    {
+      name: 'read_closely',
+      description: '高画質の写真を撮り、細かい文字（日付・時刻・金額・電話番号・薬の説明など）を正確に読み取った結果を返す。数字を正確に伝える必要があるとき、またはユーザーが詳しく読んでほしいと言ったときに使う。',
+      parameters: {
+        type: 'OBJECT',
+        properties: { focus: { type: 'STRING', description: '特に知りたいこと（例：診察の日時、支払いの期限）。なければ空。' } },
+      },
+    },
+    {
+      name: 'call_family',
+      description: 'いま写している写真とこれまでの答えを家族のひとりに送り、その人に電話をかける。ユーザーが家族に聞きたい・電話したいと言ったときに使う。',
+      parameters: {
+        type: 'OBJECT',
+        properties: { name: { type: 'STRING', description: '電話する家族の名前（システムの指示にある名前のどれか）' } },
+        required: ['name'],
+      },
+    },
+  ],
+}];
+
+async function connect() {
+  clearTimeout(st.retryTimer);
+  if (!st.wantOpen || st.sleeping || st.hiddenPaused) return;
+  if (st.ws && st.ws.readyState <= 1) return;
+  if (!navigator.onLine) { scheduleRetry(); return; }
+
+  try {
+    st.model = await pickModel();
+  } catch (e) {
+    st.lastError = String(e.message || e);
+    if (e.status === 400 || e.status === 401 || e.status === 403) {
+      setStatus('APIキーが使えません', 'error');
+      sound.error();
+      say('APIキーが使えません。設定を確かめてください。');
+      return;
+    }
+    scheduleRetry();
+    return;
+  }
+
+  setStatus(st.greeted ? 'つないでいます' : '準備しています');
+  const ws = new WebSocket(`${WS_URL}?key=${encodeURIComponent(S.key)}`);
+  st.ws = ws;
+  st.ready = false;
+
+  ws.onopen = () => {
+    const setup = {
+      model: st.model,
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } },
+      },
+      systemInstruction: { parts: [{ text: systemPrompt() }] },
+      tools: TOOLS,
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      contextWindowCompression: { slidingWindow: {} },
+      sessionResumption: st.handle ? { handle: st.handle } : {},
+    };
+    send({ setup });
+  };
+  ws.onmessage = async (ev) => {
+    const text = typeof ev.data === 'string' ? ev.data : await ev.data.text();
+    let msg;
+    try { msg = JSON.parse(text); } catch { return; }
+    if (ws === st.ws) onServer(msg);
+  };
+  ws.onerror = () => {};
+  ws.onclose = (ev) => {
+    if (ws !== st.ws) return;
+    st.ready = false;
+    stopFrames();
+    if (ev.code !== 1000) st.lastError = `切断 ${ev.code}: ${ev.reason || ''}`;
+    // 古い続き番号やAIの名前が原因なら、次は使わない
+    if (/handle|resum/i.test(ev.reason || '')) st.handle = null;
+    if (/model|not found|not supported/i.test(ev.reason || '')) {
+      try { localStorage.removeItem('mite-auto-model'); } catch {}
+    }
+    if (st.wantOpen && !st.sleeping && !st.hiddenPaused) scheduleRetry();
+  };
+}
+
+function scheduleRetry() {
+  st.retries++;
+  if (st.retries === 3) {
+    setStatus('つながりません', 'error');
+    sound.error();
+    say('インターネットにつながりません。少し待ってください。');
+  } else if (st.retries < 3) {
+    setStatus('つなぎ直しています');
+  }
+  const wait = Math.min(15000, 1000 * 2 ** Math.min(st.retries, 4));
+  st.retryTimer = setTimeout(connect, wait);
+}
+
+function send(obj) {
+  if (st.ws && st.ws.readyState === 1) st.ws.send(JSON.stringify(obj));
+}
+
+function onServer(msg) {
+  if (msg.setupComplete) {
+    st.ready = true;
+    st.retries = 0;
+    st.lastActivity = Date.now();
+    setStatus('聞いています');
+    startFrames();
+    sendFrame();
+    // 休み明けなら、起きるきっかけになった声を先に送る
+    for (const b64 of st.preRoll) send({ realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } } });
+    st.preRoll = [];
+    if (!st.greeted) {
+      st.greeted = true;
+      sound.ready();
+      send({ clientContent: { turns: [{ role: 'user', parts: [{ text: '（はじまり）' }] }], turnComplete: true } });
+    }
+  }
+  const sc = msg.serverContent;
+  if (sc) {
+    if (sc.interrupted) { stopPlayback(); finishAnswer(); }
+    const parts = (sc.modelTurn && sc.modelTurn.parts) || [];
+    for (const p of parts) {
+      if (p.inlineData && /audio/.test(p.inlineData.mimeType || '')) playPcm(p.inlineData.data, p.inlineData.mimeType);
+    }
+    if (sc.outputTranscription && sc.outputTranscription.text) st.answer += sc.outputTranscription.text;
+    if (sc.inputTranscription && sc.inputTranscription.text) {
+      st.lastActivity = Date.now();
+      const q = st.questions;
+      if (q.length && Date.now() - q[q.length - 1].at < 4000) q[q.length - 1].text += sc.inputTranscription.text;
+      else q.push({ text: sc.inputTranscription.text, at: Date.now() });
+      if (q.length > 5) q.shift();
+    }
+    if (sc.turnComplete) finishAnswer();
+  }
+  if (msg.toolCall && msg.toolCall.functionCalls) {
+    for (const fc of msg.toolCall.functionCalls) handleTool(fc);
+  }
+  if (msg.sessionResumptionUpdate) {
+    const u = msg.sessionResumptionUpdate;
+    if (u.resumable !== false && u.newHandle) st.handle = u.newHandle;
+  }
+  if (msg.goAway) {
+    // 接続の時間切れが近い：続き番号を使ってつなぎ直す
+    setTimeout(() => { if (st.ws) st.ws.close(1000, 'goAway'); st.ws = null; connect(); }, 500);
+  }
+}
+
+function finishAnswer() {
+  const a = st.answer.trim();
+  if (a) {
+    st.answers.push({ text: a, at: Date.now() });
+    if (st.answers.length > 5) st.answers.shift();
+  }
+  st.answer = '';
+}
+
+// ---------- カメラ画像を送る ----------
+const frameCanvas = document.createElement('canvas');
+function startFrames() {
+  stopFrames();
+  st.frameTimer = setInterval(sendFrame, FRAME_MS);
+}
+function stopFrames() { clearInterval(st.frameTimer); st.frameTimer = null; }
+function sendFrame() {
+  if (!st.ready || st.sleeping || document.hidden) return;
+  const v = $('video');
+  if (!v.videoWidth) return;
+  const b64 = grab(v, FRAME_MAX, 0.7);
+  send({ realtimeInput: { video: { data: b64, mimeType: 'image/jpeg' } } });
+}
+function grab(src, max, q) {
+  const w = src.videoWidth || src.width, h = src.videoHeight || src.height;
+  const k = Math.min(1, max / Math.max(w, h));
+  frameCanvas.width = Math.round(w * k);
+  frameCanvas.height = Math.round(h * k);
+  frameCanvas.getContext('2d').drawImage(src, 0, 0, frameCanvas.width, frameCanvas.height);
+  return frameCanvas.toDataURL('image/jpeg', q).split(',')[1];
+}
+
+// ---------- AIの声を流す ----------
+function playPcm(b64, mime) {
+  const rate = parseInt((/rate=(\d+)/.exec(mime || '') || [])[1] || '24000', 10);
+  const bytes = b64ToBytes(b64);
+  const n = bytes.length >> 1;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const buf = st.ctx.createBuffer(1, n, rate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
+  const src = st.ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(st.ctx.destination);
+  const t = Math.max(st.ctx.currentTime + 0.05, st.playTime);
+  src.start(t);
+  st.playTime = t + buf.duration;
+  st.sources.add(src);
+  st.lastActivity = Date.now();
+  setStatus('話しています', 'talking');
+  src.onended = () => {
+    st.sources.delete(src);
+    if (!st.sources.size && st.ready) setStatus('聞いています');
+  };
+}
+function stopPlayback() {
+  for (const s of st.sources) { try { s.stop(); } catch {} }
+  st.sources.clear();
+  st.playTime = 0;
+  if (st.ready) setStatus('聞いています');
+}
+
+// ---------- AIの道具 ----------
+async function handleTool(fc) {
+  const reply = (response) => send({ toolResponse: { functionResponses: [{ id: fc.id, name: fc.name, response }] } });
+  if (fc.name === 'read_closely') {
+    setStatus('写真で読んでいます', 'talking');
+    sound.shutter();
+    const ticker = setInterval(sound.tick, 1500);
+    try {
+      const photo = await takePhoto();
+      st.lastPhoto = photo;
+      const result = await readPhoto(photo, (fc.args && fc.args.focus) || '');
+      reply({ result });
+    } catch (e) {
+      st.lastError = '写真で読む: ' + (e && e.message);
+      reply({ error: '写真を読み取れませんでした。もう一度カメラを向けてもらってください。' });
+    } finally {
+      clearInterval(ticker);
+      st.lastActivity = Date.now();
+      if (st.ready && !st.sources.size) setStatus('聞いています');
+    }
+  } else if (fc.name === 'call_family') {
+    const fam = family();
+    const want = ((fc.args && fc.args.name) || '').replace(/\s|さん|ちゃん|くん/g, '');
+    const person = fam.find((p) => p.name.replace(/\s/g, '') === want)
+      || fam.find((p) => want && (p.name.includes(want) || want.includes(p.name)))
+      || (fam.length === 1 ? fam[0] : null);
+    if (!person) {
+      reply({ error: `家族の名前が分かりません。登録されているのは ${fam.map((p) => p.name).join('、') || 'だれもいません'}。` });
+      return;
+    }
+    reply({ result: `これから${person.name}さんに写真を送って電話をかけます。` });
+    const btn = [...$('family').children].find((b) => b.textContent === person.name);
+    setTimeout(() => askFamily(person, btn), 300);
+  } else {
+    reply({ error: 'unknown tool' });
+  }
+}
+
+// 高画質の写真を撮る（だめなら、いまの映像をそのまま使う）
+async function takePhoto() {
+  const track = st.stream && st.stream.getVideoTracks()[0];
+  if (track && 'ImageCapture' in window) {
+    try {
+      const blob = await Promise.race([
+        new ImageCapture(track).takePhoto(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000)),
+      ]);
+      const bmp = await createImageBitmap(blob);
+      const w = bmp.width, h = bmp.height;
+      const k = Math.min(1, PHOTO_MAX / Math.max(w, h));
+      frameCanvas.width = Math.round(w * k);
+      frameCanvas.height = Math.round(h * k);
+      frameCanvas.getContext('2d').drawImage(bmp, 0, 0, frameCanvas.width, frameCanvas.height);
+      return frameCanvas.toDataURL('image/jpeg', 0.9).split(',')[1];
+    } catch {}
+  }
+  return grab($('video'), PHOTO_MAX, 0.92);
+}
+
+async function readPhoto(b64, focus) {
+  const prompt = `この写真に写っている文字を、目が見えにくい人に声で伝えるために読み取ってください。日本語の普通の文章で、短く答えてください。
+順番：
+1. 何の書類・物か（一言）
+2. 大事なこと：日付と曜日・時刻、金額、期限、場所、名前、電話番号${focus ? `（特に「${focus}」）` : ''}
+3. その他の内容を短く
+決まり：
+- 推測で数字や文字を補わない。少しでも自信のない数字や文字は、その項目に「読み取りにくい」と書く。
+- 文字が写っていない、ぼやけている、はみ出している場合は、そう書き、どうすれば読めるか（もう少し離す、近づける、明るくする等）を一言添える。`;
+  let lastErr;
+  const models = S.ocrModel ? [S.ocrModel, ...OCR_MODELS] : OCR_MODELS;
+  for (const m of models) {
+    const r = await fetch(`${API}/models/${m}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.key },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: b64 } }, { text: prompt }] }],
+        generationConfig: { temperature: 0 },
+      }),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      const text = ((j.candidates || [])[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+      S.ocrModel = m;
+      return text || '文字を読み取れませんでした。';
+    }
+    lastErr = new Error(`${m} ${r.status}`);
+    if (r.status !== 404 && r.status !== 400) break;
+  }
+  throw lastErr;
+}
+
+// ---------- 家族に聞く ----------
+async function askFamily(person, btn) {
+  if (st.busySon) return;
+  st.busySon = true;
+  if (btn) btn.classList.add('busy');
+  sound.press();
+  stopPlayback();
+  const who = person.name;
+  setStatus(`${who}さんに送っています`, 'talking');
+  const saying = say(`${who}さんに写真を送って、電話をかけます。`);
+
+  try {
+    if (S.hook) {
+      let photo = st.lastPhoto;
+      try { photo = await takePhoto(); } catch {}
+      const answer = [...st.answers.map((a) => a.text), st.answer].filter(Boolean).slice(-3).join('\n');
+      const question = st.questions.map((q) => q.text).slice(-3).join('\n');
+      await sendToHook({ to: who, image: photo, answer, question });
+    }
+  } catch (e) {
+    st.lastError = '写真の送信: ' + (e && e.message);
+  }
+  await saying;
+
+  const phone = (person.phone || '').replace(/[^\d+]/g, '');
+  if (!phone) {
+    setStatus('電話番号が未設定です', 'error');
+    sound.error();
+    await say(`${who}さんの電話番号が設定されていません。`);
+  } else {
+    await say('電話の画面が出たら、緑のボタンを押してください。');
+    location.href = 'tel:' + phone;
+  }
+  st.busySon = false;
+  if (btn) btn.classList.remove('busy');
+}
+
+async function sendToHook(data) {
+  // Apps Script には「簡単な送り方」(no-cors) で送る。届いたかどうかの返事は読めない。
+  const body = JSON.stringify({ token: S.token || '', time: new Date().toISOString(), ...data });
+  await Promise.race([
+    fetch(S.hook, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body }),
+    new Promise((r) => setTimeout(r, 10000)),
+  ]);
+}
+
+// ---------- 休む・起きる（料金の節約） ----------
+function checkIdle() {
+  if (!st.ready || st.sleeping || st.sources.size) return;
+  if (Date.now() - st.lastActivity > IDLE_MS) goSleep();
+}
+function goSleep() {
+  st.sleeping = true;
+  st.ready = false;
+  stopFrames();
+  stopPlayback();
+  if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'sleep'); }
+  setStatus('休んでいます。話しかけると起きます');
+  sound.sleep();
+}
+function wake() {
+  if (!st.sleeping) return;
+  st.sleeping = false;
+  st.loudCount = 0;
+  st.lastActivity = Date.now();
+  sound.ready();
+  connect();
+}
+
+// 画面を離れたら止め、戻ったら再開する
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) {
+    if (!st.wantOpen) return;
+    st.hiddenPaused = true;
+    st.ready = false;
+    stopFrames();
+    stopPlayback();
+    if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'hidden'); }
+  } else if (st.hiddenPaused) {
+    st.hiddenPaused = false;
+    st.sleeping = false;
+    st.lastActivity = Date.now();
+    st.wakeLock = null;
+    if (st.ctx && st.ctx.state === 'suspended') { try { await st.ctx.resume(); } catch {} }
+    try { await startMedia(); } catch {}
+    keepScreenOn();
+    connect();
+  }
+});
+window.addEventListener('online', () => { if (st.wantOpen) connect(); });
+window.addEventListener('hashchange', () => { if (location.hash === '#settings') openSettings(); });
+
+// ---------- 設定画面 ----------
+function openSettings() {
+  st.wantOpen = false;
+  if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'settings'); }
+  st.ready = false;
+  stopFrames();
+  stopPlayback();
+  $('sKey').value = S.key || '';
+  $('sHook').value = S.hook || '';
+  $('sToken').value = S.token || '';
+  for (let i = 0; i < 4; i++) {
+    const p = (S.family || [])[i] || {};
+    $('sFamName' + i).value = p.name || '';
+    $('sFamPhone' + i).value = p.phone || '';
+  }
+  $('sName').value = S.name || '';
+  $('sInfo').textContent = st.lastError ? `最後のエラー：${st.lastError}` : '';
+  $('settings').hidden = false;
+  fillModels();
+}
+async function fillModels() {
+  const sel = $('sModel');
+  sel.length = 1;
+  const key = $('sKey').value.trim();
+  if (!key) return;
+  const keep = S.key; S.key = key;
+  try {
+    const ms = await listModels();
+    ms.sort((a, b) => scoreModel(b.name) - scoreModel(a.name));
+    for (const m of ms) sel.add(new Option(m.displayName ? `${m.displayName}（${m.name}）` : m.name, m.name));
+    sel.value = S.model || '';
+    $('sInfo').textContent = `APIキーは使えます。会話に使えるAI：${ms.length}種類` + (st.lastError ? `\n最後のエラー：${st.lastError}` : '');
+  } catch (e) {
+    $('sInfo').textContent = 'APIキーを確かめられませんでした：' + (e.message || e);
+  } finally { S.key = keep; }
+}
+function readForm() {
+  return {
+    ...S,
+    key: $('sKey').value.trim(),
+    hook: $('sHook').value.trim(),
+    token: $('sToken').value.trim(),
+    family: [0, 1, 2, 3].map((i) => ({
+      name: $('sFamName' + i).value.trim(),
+      phone: $('sFamPhone' + i).value.trim(),
+    })),
+    name: $('sName').value.trim(),
+    model: $('sModel').value,
+  };
+}
+$('sKey').addEventListener('change', fillModels);
+$('sSave').addEventListener('click', async () => {
+  S = readForm();
+  saveSettings(S);
+  try { localStorage.removeItem('mite-auto-model'); } catch {}
+  st.handle = null; st.greeted = false; st.lastError = '';
+  $('settings').hidden = true;
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  if (!st.ctx) st.ctx = new AudioContext();
+  await st.ctx.resume(); // ボタンを押したので、音を出せる
+  start();
+});
+$('sTest').addEventListener('click', async () => {
+  const f = readForm();
+  if (!f.hook) { $('sInfo').textContent = '送り先URLが空です'; return; }
+  const c = document.createElement('canvas'); c.width = 320; c.height = 120;
+  const g = c.getContext('2d'); g.fillStyle = '#ffd400'; g.fillRect(0, 0, 320, 120);
+  g.fillStyle = '#000'; g.font = 'bold 40px sans-serif'; g.fillText('テスト送信', 40, 75);
+  const keep = S; S = f;
+  try {
+    const fam = (f.family || []).filter((p) => p.name);
+    for (const p of fam.length ? fam : [{ name: '' }]) {
+      await sendToHook({ to: p.name, image: c.toDataURL('image/jpeg').split(',')[1], answer: 'これはテストです。', question: '', test: true });
+    }
+    $('sInfo').textContent = `${fam.length || 1}件送りました。メールが届いたか確かめてください（届かないときは Apps Script の設定と合言葉を確認）。`;
+  } finally { S = keep; }
+});
+
+// 画面上の文字を4秒長押しで設定を開く
+(() => {
+  let t = null;
+  const el = $('status');
+  const down = () => { t = setTimeout(() => { buzz(300); openSettings(); }, 4000); };
+  const up = () => clearTimeout(t);
+  el.addEventListener('pointerdown', down);
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((e) => el.addEventListener(e, up));
+})();
+
+
+// ---------- 小さな道具 ----------
+function bufToB64(buf) {
+  const b = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function b64ToBytes(b64) {
+  const s = atob(b64);
+  const b = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+  return b;
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+start();
