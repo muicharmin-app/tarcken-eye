@@ -23,6 +23,12 @@ html, body {
   padding: max(env(safe-area-inset-top), 8px) 8px 8px;
   background: rgba(0,0,0,.75);
 }
+/* 音が届いているかを示す緑の棒（声を出すと伸びる） */
+#meter {
+  position: absolute; left: 0; bottom: 0; height: 10px; width: 100%;
+  background: #00e05a; transform-origin: left center; transform: scaleX(0);
+  transition: transform 80ms linear;
+}
 #status {
   flex: 1 1 auto; align-self: center;
   font-size: clamp(26px, 7.5vw, 48px); font-weight: 800; line-height: 1.2;

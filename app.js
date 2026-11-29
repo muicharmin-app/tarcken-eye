@@ -218,8 +218,20 @@ async function keepScreenOn() {
 }
 
 // ---------- マイクの音 ----------
+let meterLevel = 0, meterQueued = false;
+function showMeter(level) {
+  meterLevel = Math.max(meterLevel * 0.6, Math.min(1, level * 10));
+  if (meterQueued) return;
+  meterQueued = true;
+  requestAnimationFrame(() => {
+    meterQueued = false;
+    const on = st.ready && !st.ended;
+    $('meter').style.transform = `scaleX(${on ? meterLevel.toFixed(3) : 0})`;
+  });
+}
 function onMic(ev) {
   const { pcm, level } = ev.data;
+  if (level !== undefined) showMeter(level);
   if (level !== undefined && st.sleeping && !st.hiddenPaused) {
     st.loudCount = level > WAKE_LEVEL ? st.loudCount + 1 : 0;
     if (st.loudCount >= 6) wake(); // 約0.15秒つづけて声がしたら起きる
@@ -367,7 +379,7 @@ async function connect() {
       },
       // 声の聞き分け方。「物音で止まりにくくする」がオンなら、はっきりした声だけに反応する
       realtimeInputConfig: {
-        automaticActivityDetection: S.calm === false ? {
+        automaticActivityDetection: !S.calmMode ? {
           silenceDurationMs: 800,
         } : {
           startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
@@ -840,7 +852,7 @@ function openSettings() {
     $('sFamPhone' + i).value = p.phone || '';
   }
   $('sName').value = S.name || '';
-  $('sCalm').checked = S.calm !== false;
+  $('sCalm').checked = !!S.calmMode;
   renderLog();
   $('sSessionMin').value = S.sessionMin || '';
   $('sDailyMin').value = S.dailyMin || '';
@@ -888,7 +900,7 @@ function readForm() {
     })),
     name: $('sName').value.trim(),
     model: $('sModel').value,
-    calm: $('sCalm').checked,
+    calmMode: $('sCalm').checked,
     sessionMin: parseInt($('sSessionMin').value, 10) || '',
     dailyMin: parseInt($('sDailyMin').value, 10) || '',
     monthMin: parseInt($('sMonthMin').value, 10) || '',
