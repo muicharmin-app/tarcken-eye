@@ -4,6 +4,10 @@
  * お父さんのスマホから届いた写真とAIの答えを、押された家族にメールで知らせます。
  * 写真はメールに添付するだけで、Googleドライブには保存しません。
  *
+ * もう一つの役目：遠隔で「今日の制限」を解除する。
+ *   家族がこのURLの末尾に ?action=unlock&token=合言葉 を付けて開くと「解除しました」と出て、
+ *   お父さんのスマホが30秒ほどで気づいて、また使えるようになります。
+ *
  * ★ 下の「設定」の部分だけ書きかえてください。
  *   ここに書くメールアドレスや合言葉は、あなたの Google アカウントの中だけにあり、
  *   GitHub（公開されるリポジトリ）には入りません。
@@ -58,6 +62,28 @@ function doPost(e) {
     console.error(err);
     return text_('error');
   }
+}
+
+// 遠隔解除：家族が開く（action=unlock）／お父さんのスマホが確かめに来る（action=status）
+function doGet(e) {
+  const p = (e && e.parameter) || {};
+  if (!TOKEN || p.token !== TOKEN) return text_('ng');
+  const props = PropertiesService.getScriptProperties();
+  if (p.action === 'unlock') {
+    const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+    props.setProperties({ unlockDay: today, unlockAt: String(Date.now()) });
+    const when = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'HH:mm');
+    return HtmlService.createHtmlOutput(
+      '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<div style="font-family:sans-serif;padding:24px">' +
+      '<h1 style="font-size:40px;margin:0 0 16px">解除しました</h1>' +
+      '<p style="font-size:22px;line-height:1.6">' + when + ' に、今日の制限を解除しました。<br>' +
+      '30秒ほどで、お父さんのスマホがまた使えるようになります。</p></div>'
+    ).setTitle('みてちょう 解除');
+  }
+  // action=status：最後に解除した日と時刻を返す
+  const out = { unlockDay: props.getProperty('unlockDay') || '', unlockAt: Number(props.getProperty('unlockAt') || 0) };
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
 function text_(s) {

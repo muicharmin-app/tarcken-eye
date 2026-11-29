@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-30'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-31'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -1166,6 +1166,39 @@ function endText(reason) {
 }
 // 「今日の分はおわり」の画面で、まん中を3秒長押しすると、今日の制限を解除する
 // （電話で家族に頼まれたときの操作。1か月の上限は解除しない）
+// 遠隔解除：家族が解除リンクを開いたかを、受け口（Apps Script）に確かめに行く
+async function checkRemoteUnlock() {
+  if (!S.hook || !S.token) return false;
+  try {
+    const url = `${S.hook}?action=status&token=${encodeURIComponent(S.token)}&t=${Date.now()}`;
+    const r = await fetch(url);
+    const j = await r.json();
+    const today = new Date().toLocaleDateString('sv-SE');
+    if (j.unlockDay === today && j.unlockAt > (S.lastUnlockAt || 0)) {
+      S.lastUnlockAt = j.unlockAt;
+      saveSettings(S);
+      logEv('🔓', '家族が遠隔で解除');
+      return true;
+    }
+  } catch (e) {
+    logEv('🔓', `遠隔解除の確認に失敗：${e.message || e}`);
+  }
+  return false;
+}
+// 「今日の分はおわり」の間、30秒ごとに確かめる（最大6時間）
+function watchRemoteUnlock() {
+  clearInterval(st.unlockWatch);
+  const t0 = Date.now();
+  const tick = async () => {
+    if (!(st.ended && st.endReason === 'day') || Date.now() - t0 > 6 * 3600 * 1000) {
+      clearInterval(st.unlockWatch);
+      return;
+    }
+    if (await checkRemoteUnlock() && st.ended && st.endReason === 'day') unlockToday();
+  };
+  tick();
+  st.unlockWatch = setInterval(tick, 30000);
+}
 function unlockToday() {
   const u = usage();
   u.dayMs = 0;
@@ -1193,6 +1226,7 @@ function stopAll(reason = 'user', opts = {}) {
   stopPlayback();
   releaseWakeLock();
   const [msg, sub, speech] = endText(reason);
+  if (reason === 'day') watchRemoteUnlock();
   $('endMsg').innerHTML = msg;
   $('endSub').innerHTML = sub;
   $('endCover').hidden = false;
@@ -1302,6 +1336,16 @@ async function fillModels() {
     $('sInfo').textContent = 'APIキーを確かめられませんでした：' + (e.message || e);
   } finally { S.key = keep; }
 }
+function unlockLink(f = S) {
+  return f.hook && f.token ? `${f.hook}?action=unlock&token=${encodeURIComponent(f.token)}` : '';
+}
+$('sUnlockCopy').addEventListener('click', async () => {
+  const link = unlockLink(readForm());
+  if (!link) { $('sUnlockCopy').textContent = '送り先URLと合言葉を先に入れて'; return; }
+  try { await navigator.clipboard.writeText(link); $('sUnlockCopy').textContent = 'コピーしました'; }
+  catch { $('sUnlockCopy').textContent = 'コピーできませんでした'; }
+  setTimeout(() => { $('sUnlockCopy').textContent = '遠隔解除リンクをコピー'; }, 2500);
+});
 function showUsage() {
   const u = usage(), L = limits();
   const m = (ms) => Math.round(ms / 60000);
