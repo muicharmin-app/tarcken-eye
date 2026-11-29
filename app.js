@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-29'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-30'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -1156,6 +1156,24 @@ const END_TEXT = {
   day: ['今日の分は<br>おわりです', '下のボタンで<br>電話はできます', '今日使える時間が終わりました。家族のボタンで電話はできます。'],
   month: ['今月の分は<br>おわりです', '下のボタンで<br>電話はできます', '今月使える時間が終わりました。家族のボタンで電話はできます。'],
 };
+// 上限に達したときは、家族の1人目（設定の一番上の人）に電話するよう案内する
+function endText(reason) {
+  const t = END_TEXT[reason] || END_TEXT.user;
+  const who = (family()[0] || {}).name;
+  if (!who || (reason !== 'day' && reason !== 'month')) return t;
+  const when = reason === 'day' ? '今日' : '今月';
+  return [t[0], `${who}に<br>電話して`, `${when}使える時間が終わりました。${who}さんに電話してください。`];
+}
+// 「今日の分はおわり」の画面で、まん中を3秒長押しすると、今日の制限を解除する
+// （電話で家族に頼まれたときの操作。1か月の上限は解除しない）
+function unlockToday() {
+  const u = usage();
+  u.dayMs = 0;
+  try { localStorage.setItem('mite-usage', JSON.stringify(u)); } catch {}
+  logEv('🔓', '今日の制限を解除');
+  buzz([100, 60, 100, 60, 300]);
+  start();
+}
 function stopAll(reason = 'user', opts = {}) {
   if (st.stopping) return;
   st.stopping = true;
@@ -1174,7 +1192,7 @@ function stopAll(reason = 'user', opts = {}) {
   stopFrames();
   stopPlayback();
   releaseWakeLock();
-  const [msg, sub, speech] = END_TEXT[reason] || END_TEXT.user;
+  const [msg, sub, speech] = endText(reason);
   $('endMsg').innerHTML = msg;
   $('endSub').innerHTML = sub;
   $('endCover').hidden = false;
@@ -1212,7 +1230,7 @@ $('endCover').addEventListener('click', async () => {
   if (longPressed) { longPressed = false; return; }
   if (st.stopping) return; // 終わる途中（「終わりました」を言っている間）
   const over = overLimit();
-  if (over) { buzz([100, 80, 100]); say(END_TEXT[over][2]); return; }
+  if (over) { buzz([100, 80, 100]); say(endText(over)[2]); return; }
   if (st.ctx && st.ctx.state === 'suspended') { try { await st.ctx.resume(); } catch {} }
   buzz(80);
   start();
@@ -1413,11 +1431,12 @@ for (const el of [$('status'), $('endCover')]) {
         clearInterval(timer); timer = null;
         longPressed = true; buzz(300);
         if (el.id === 'endCover') $('endSub').innerHTML = subShown;
+        if (el.id === 'endCover' && st.ended && st.endReason === 'day') { unlockToday(); return; }
         openSettings();
         return;
       }
       if (el.id === 'status') setStatus(`設定まで ${left}`);
-      else $('endSub').textContent = `設定まで ${left}`;
+      else if (st.endReason !== 'day') $('endSub').textContent = `設定まで ${left}`;
       left--;
     };
     tick();
