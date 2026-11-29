@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-23'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-24'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -1244,6 +1244,16 @@ function showUsage() {
     `今日：${m(u.dayMs)}分（約${m(u.dayMs) * YEN_PER_MIN}円）／ 今月：${m(u.monthMs)}分（約${m(u.monthMs) * YEN_PER_MIN}円）。` +
     `上限どおりに毎日使っても、1か月 最大 約${m(L.month) * YEN_PER_MIN}円です。`;
 }
+$('sResetDay').addEventListener('click', () => {
+  const u = usage();
+  u.monthMs = Math.max(0, u.monthMs - u.dayMs); // 今月の分からも、今日の分を引く
+  u.dayMs = 0;
+  try { localStorage.setItem('mite-usage', JSON.stringify(u)); } catch {}
+  buzz(80);
+  showUsage();
+  $('sResetDay').textContent = '0に戻しました';
+  setTimeout(() => { $('sResetDay').textContent = '今日の使用時間を0に戻す（テスト用）'; }, 2500);
+});
 ['sSessionMin', 'sDailyMin', 'sMonthMin'].forEach((id) => $(id).addEventListener('input', () => {
   const keep = S; S = readForm(); showUsage(); S = keep;
 }));
