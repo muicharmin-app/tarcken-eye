@@ -11,11 +11,12 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-7'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-8'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
-const OCR_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+// 混んでいて断られたら、次のAIに切り替える
+const OCR_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-pro-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
 const VOICE = 'Kore';
 const IDLE_MS = 3 * 60 * 1000;     // 3分なにも話さなければ休む（料金の節約）
 const SLEEP_STOP_MS = 10 * 60 * 1000; // 休んだまま10分たったら、完全に終わる
@@ -646,7 +647,12 @@ async function readPhoto(b64, focus, signal) {
 - 文字が写っていない、ぼやけている、はみ出している場合は、そう書き、どうすれば読めるか（もう少し離す、近づける、明るくする等）を一言添える。`;
   let lastErr;
   const models = S.ocrModel ? [S.ocrModel, ...OCR_MODELS] : OCR_MODELS;
-  for (const m of models) {
+  const tried = [];
+  // 1周目で全部断られたら、少し待ってもう1周（待つ上限は呼び出し側の25秒）
+  for (let round = 0; round < 2; round++) {
+  if (round) await new Promise((res) => setTimeout(res, 2000));
+  for (const m of [...new Set(models)]) {
+    if (signal && signal.aborted) throw lastErr || new Error('aborted');
     const r = await fetch(`${API}/models/${m}:generateContent`, {
       signal,
       method: 'POST',
@@ -662,8 +668,13 @@ async function readPhoto(b64, focus, signal) {
       S.ocrModel = m;
       return { text: text || '文字を読み取れませんでした。', model: m };
     }
-    lastErr = new Error(`${m} ${r.status} ${(await r.text().catch(() => '')).slice(0, 150)}`);
-    if (r.status !== 404 && r.status !== 400) break;
+    const body = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 120);
+    tried.push(`${m}:${r.status}`);
+    logEv('📷', `${m} が使えず（${r.status}）→ 次を試す`);
+    lastErr = new Error(`全部だめでした［${tried.join(' ')}］ ${body}`);
+    // キーが無効・使用量の上限など、AIを変えても直らないものはすぐあきらめる
+    if (r.status === 401 || r.status === 403) throw lastErr;
+  }
   }
   throw lastErr;
 }
