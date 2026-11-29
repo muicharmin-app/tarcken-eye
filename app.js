@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-9'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-10'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -123,10 +123,30 @@ function tone(freqs, dur = 0.12, gap = 0.04, vol = 0.25) {
     t += dur + gap;
   }
 }
+// カメラのシャッター音「カシャッ」（雑音を短く2回：「カ」と「シャッ」）
+function shutterSound() {
+  const ctx = st.ctx;
+  if (!ctx) return;
+  const burst = (at, dur, vol, freq) => {
+    const n = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 0.8;
+    const g = ctx.createGain(); g.gain.value = vol;
+    src.connect(f).connect(g).connect(ctx.destination);
+    src.start(ctx.currentTime + at);
+  };
+  burst(0, 0.035, 1.6, 2500);    // カ
+  burst(0.07, 0.14, 1.2, 4500);  // シャッ
+}
 const sound = {
   ready: () => { tone([660, 880]); buzz(80); },
   sleep: () => { tone([660, 440], 0.18); buzz([60, 80, 60]); },
-  shutter: () => { tone([1800], 0.05, 0, 0.3); tone([1200], 0.06, 0, 0.2); buzz(150); },
+  shutter: () => { shutterSound(); buzz(150); },
   tick: () => tone([520], 0.06, 0, 0.12),
   press: () => { tone([880, 1100, 1320], 0.1); buzz([200, 100, 200]); },
   error: () => { tone([300, 220], 0.25); buzz([400, 150, 400]); },
