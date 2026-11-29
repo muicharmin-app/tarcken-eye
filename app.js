@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-15'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-16'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -640,6 +640,10 @@ function onServer(msg) {
     }
     if (sc.inputTranscription && sc.inputTranscription.text) {
       logEv('👂', sc.inputTranscription.text);
+      // ここまでに聞こえた言葉（同じ発言の続き）で判定
+      const lastQ = st.questions.length && Date.now() - st.questions[st.questions.length - 1].at < 4000
+        ? st.questions[st.questions.length - 1].text : '';
+      maybePrecapture(lastQ + sc.inputTranscription.text);
       st.lastActivity = Date.now();
       const q = st.questions;
       if (q.length && Date.now() - q[q.length - 1].at < 4000) q[q.length - 1].text += sc.inputTranscription.text;
@@ -728,9 +732,6 @@ async function handleTool(fc) {
   const reply = (response) => send({ toolResponse: { functionResponses: [{ id: fc.id, name: fc.name, response }] } });
   logEv(fc.name === 'read_closely' ? '📷' : fc.name === 'call_family' ? '📞' : '🔌', fc.name === 'call_family' ? ((fc.args && fc.args.name) || '') : fc.name === 'end_session' ? '声で終了' : '');
   if (fc.name === 'read_closely') {
-    // 撮る瞬間だけ動かさないでもらう → 撮れたら「カシャ」と声で知らせる → 読んでいる間は「ポ…」
-    setStatus('動かさないで', 'talking');
-    tone([1000], 0.08, 0, 0.35);
     clearInterval(st.ticker);
     const ac = new AbortController();
     st.readAbort = ac;
@@ -739,15 +740,14 @@ async function handleTool(fc) {
     const sec = () => Math.round((Date.now() - t0) / 1000);
     let step = '写真を撮る';
     try {
-      const photo = await takePhoto();
-      st.lastPhoto = photo;
-      sound.shutter();
+      // 「詳しく読んで」などが聞こえた時点で先に撮っていれば、それを使う（待ち時間を短くする）
+      const pre = st.precapture && Date.now() - st.precapture.at < 10000 ? st.precapture : null;
+      st.precapture = null;
+      const photo = pre ? await pre.promise : await capture();
+      if (!photo) throw new Error('写真が撮れませんでした');
       setStatus('読んでいます（もう動かしてOK）', 'talking');
-      if (!st.ended) {
-        say('撮りました。');
-        st.ticker = setInterval(sound.tick, 1500);
-      }
-      logEv('📷', `撮った（${sec()}秒・${Math.round(photo.length * 0.75 / 1024)}KB）`);
+      if (!st.ended) st.ticker = setInterval(sound.tick, 1500);
+      logEv('📷', `${pre ? '先に撮った写真を使う' : '撮った'}（${Math.round(photo.length * 0.75 / 1024)}KB）`);
       step = '文字を読む';
       const { text, model } = await readPhoto(photo, (fc.args && fc.args.focus) || '', ac.signal);
       logEv('📷', `読めた（${sec()}秒・${model}）：${text.replace(/\s+/g, ' ').slice(0, 80)}`);
@@ -787,6 +787,29 @@ async function handleTool(fc) {
   } else {
     reply({ error: 'unknown tool' });
   }
+}
+
+// 撮る：「ピッ」→（動かさないで）→ 撮る →「ピロン」と振動 →「撮りました」
+async function capture() {
+  setStatus('動かさないで', 'talking');
+  tone([1000], 0.08, 0, 0.35);
+  const t0 = Date.now();
+  const photo = await takePhoto();
+  st.lastPhoto = photo;
+  sound.shutter();
+  setStatus('撮りました', 'talking');
+  logEv('📷', `撮影 ${((Date.now() - t0) / 1000).toFixed(1)}秒`);
+  if (!st.ended) say('撮りました。');
+  return photo;
+}
+// お父さんの言葉に「詳しく」「読んで」などがあれば、AIが決めるのを待たずに先に撮る
+const READ_WORDS = /詳しく|くわしく|読んで|よんで|よく見て|細か|こまか|日付|何日|何時|金額|いくら|期限|書いて/;
+function maybePrecapture(text) {
+  if (!READ_WORDS.test(text.replace(/\s/g, ''))) return;
+  if (st.precapture && Date.now() - st.precapture.at < 10000) return;
+  if (st.ended || st.sleeping) return;
+  logEv('📷', '言葉を聞いて先に撮る');
+  st.precapture = { at: Date.now(), promise: capture().catch(() => null) };
 }
 
 // 高画質の写真を撮る（だめなら、いまの映像をそのまま使う）
