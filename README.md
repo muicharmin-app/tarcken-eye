@@ -56,7 +56,7 @@ APIキーは、アプリが Google のAIを使うための「合い鍵」です�
 
 ### 3. 写真の受け口を作る（Google Apps Script）
 
-Apps Script は、Google アカウントの中で動く小さなプログラムです。届いた写真をGoogleドライブに保存し、メールで知らせます。
+Apps Script は、Google アカウントの中で動く小さなプログラムです。届いた写真をメールに添付して知らせます（Googleドライブには保存しません）。
 
 1. https://script.google.com/ を開き「新しいプロジェクト」
 2. 最初からある中身を全部消して、このリポジトリの [`apps-script/Code.gs`](apps-script/Code.gs) の中身を貼り付ける

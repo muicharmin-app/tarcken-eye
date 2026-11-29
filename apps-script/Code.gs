@@ -1,9 +1,8 @@
 /**
  * 「みてちょう」写真の受け口（Google Apps Script）
  *
- * お父さんのスマホから届いた写真とAIの答えを
- *   1) Googleドライブのフォルダに保存し
- *   2) 押された家族にメールで知らせます。
+ * お父さんのスマホから届いた写真とAIの答えを、押された家族にメールで知らせます。
+ * 写真はメールに添付するだけで、Googleドライブには保存しません。
  *
  * ★ 下の「設定」の部分だけ書きかえてください。
  *   ここに書くメールアドレスや合言葉は、あなたの Google アカウントの中だけにあり、
@@ -21,7 +20,6 @@ const EMAILS = {
   // 'りさ': '',
 };
 const ALWAYS_CC = '';                   // 毎回コピーを受け取る人（いなければ空のまま）
-const FOLDER_NAME = 'みてちょう 写真';    // 写真を保存するドライブのフォルダ名
 // ================
 
 function doPost(e) {
@@ -36,7 +34,6 @@ function doPost(e) {
     const blob = data.image
       ? Utilities.newBlob(Utilities.base64Decode(data.image), 'image/jpeg', `みてちょう_${when.replace(/[: ]/g, '-')}.jpg`)
       : null;
-    const file = blob ? folder_().createFile(blob) : null;
 
     const subject = (data.test ? '【テスト】' : '') + `お父さんから「${data.to || ''}に聞く」が届きました（${when}）`;
     const body = [
@@ -48,8 +45,8 @@ function doPost(e) {
       '■ AIの答え（最近のもの）',
       data.answer || '（なし）',
       '',
-      '■ 写真（ドライブに保存）',
-      file ? file.getUrl() : '（写真なし：カメラが止まっていました）',
+      '■ 写真',
+      blob ? 'このメールに添付しています。' : '（写真なし：カメラが止まっていました）',
     ].join('\n');
 
     const opts = { name: 'みてちょう' };
@@ -63,17 +60,11 @@ function doPost(e) {
   }
 }
 
-function folder_() {
-  const it = DriveApp.getFoldersByName(FOLDER_NAME);
-  return it.hasNext() ? it.next() : DriveApp.createFolder(FOLDER_NAME);
-}
-
 function text_(s) {
   return ContentService.createTextOutput(s).setMimeType(ContentService.MimeType.TEXT);
 }
 
 // 設定のあと、エディタでこの関数を一度「実行」すると、許可の画面が出ます（最初の1回だけ）。
 function setupTest() {
-  folder_();
   MailApp.sendEmail(Session.getActiveUser().getEmail(), 'みてちょう：設定テスト', 'Apps Script の許可が完了しました。');
 }
