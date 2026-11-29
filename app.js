@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-8'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-9'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -26,7 +26,7 @@ const DEFAULT_SESSION_MIN = 15, DEFAULT_DAILY_MIN = 30, DEFAULT_MONTH_MIN = 300;
 const WAKE_LEVEL = 0.05;           // 休んでいるときに「声がした」とみなす音の大きさ
 const FRAME_MS = 1000;             // カメラ画像を送る間隔
 const FRAME_MAX = 768;             // ライブで送る画像の長い辺（ピクセル）
-const PHOTO_MAX = 2000;            // 写真で読むときの長い辺（ピクセル）
+const PHOTO_MAX = 1800;            // 写真で読むときの長い辺（ピクセル）
 const READ_TIMEOUT_MS = 25000;     // 写真で読むのを待つ上限（これを過ぎたらあきらめて伝える）
 
 const $ = (id) => document.getElementById(id);
@@ -560,10 +560,10 @@ async function handleTool(fc) {
   const reply = (response) => send({ toolResponse: { functionResponses: [{ id: fc.id, name: fc.name, response }] } });
   logEv(fc.name === 'read_closely' ? '📷' : fc.name === 'call_family' ? '📞' : '🔌', fc.name === 'call_family' ? ((fc.args && fc.args.name) || '') : fc.name === 'end_session' ? '声で終了' : '');
   if (fc.name === 'read_closely') {
-    setStatus('写真で読んでいます', 'talking');
-    sound.shutter();
+    // 撮る瞬間だけ動かさないでもらう → 撮れたら「カシャ」と声で知らせる → 読んでいる間は「ポ…」
+    setStatus('動かさないで', 'talking');
+    tone([1000], 0.08, 0, 0.25);
     clearInterval(st.ticker);
-    st.ticker = setInterval(sound.tick, 1500);
     const ac = new AbortController();
     st.readAbort = ac;
     const timer = setTimeout(() => ac.abort(), READ_TIMEOUT_MS);
@@ -573,6 +573,13 @@ async function handleTool(fc) {
     try {
       const photo = await takePhoto();
       st.lastPhoto = photo;
+      sound.shutter();
+      setStatus('読んでいます（もう動かしてOK）', 'talking');
+      if (!st.ended) {
+        st.greeting = true; // 「撮りました」をAIが聞き取らないように、その間マイクを送らない
+        say('撮りました。').then(() => { st.greeting = false; });
+        st.ticker = setInterval(sound.tick, 1500);
+      }
       logEv('📷', `撮った（${sec()}秒・${Math.round(photo.length * 0.75 / 1024)}KB）`);
       step = '文字を読む';
       const { text, model } = await readPhoto(photo, (fc.args && fc.args.focus) || '', ac.signal);
@@ -630,10 +637,10 @@ async function takePhoto() {
       frameCanvas.width = Math.round(w * k);
       frameCanvas.height = Math.round(h * k);
       frameCanvas.getContext('2d').drawImage(bmp, 0, 0, frameCanvas.width, frameCanvas.height);
-      return frameCanvas.toDataURL('image/jpeg', 0.9).split(',')[1];
+      return frameCanvas.toDataURL('image/jpeg', 0.85).split(',')[1];
     } catch {}
   }
-  return grab($('video'), PHOTO_MAX, 0.92);
+  return grab($('video'), PHOTO_MAX, 0.85);
 }
 
 async function readPhoto(b64, focus, signal) {
@@ -813,6 +820,7 @@ function stopAll(reason = 'user') {
   // 写真で読んでいる途中なら、それも止める
   clearInterval(st.ticker);
   st.ticker = null;
+  st.greeting = false;
   if (st.readAbort) { try { st.readAbort.abort(); } catch {} }
   st.ended = true;
   st.endReason = reason;
