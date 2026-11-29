@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-28'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-29'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -118,6 +118,11 @@ function holdToPress(btn, action) {
   };
   btn.addEventListener('pointerup', release);
   btn.addEventListener('pointercancel', release);
+}
+
+// ひらがな → カタカナ（漢字などはそのまま）
+function toKatakana(str) {
+  return str.replace(/[\u3041-\u3096]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
 }
 
 // ---------- 会話の記録（設定画面で見られる。原因を調べる用） ----------
@@ -364,7 +369,10 @@ async function sayLive(text) {
       st.announceWaiters.push(resolve);
       setTimeout(resolve, 8000);
     });
-    send({ clientContent: { turns: [{ role: 'user', parts: [{ text: `（読み上げ）「${text}」` }] }], turnComplete: true } });
+    // 家族の名前はカタカナにして渡す（ひらがなだと読み間違えることがあるため）
+    let spoken = text;
+    for (const p of family()) spoken = spoken.split(p.name).join(toKatakana(p.name));
+    send({ clientContent: { turns: [{ role: 'user', parts: [{ text: `（読み上げ）「${spoken}」` }] }], turnComplete: true } });
     await done;
   }
 }
@@ -552,7 +560,7 @@ async function pickModel() {
 function systemPrompt() {
   const you = userName();
   const names = family().map((p) => p.name);
-  const list = names.length ? names.map((n) => `「${n}」`).join('') : '（まだ登録なし）';
+  const list = names.length ? names.map((n) => `「${n}」（読み方：${toKatakana(n)}）`).join('') : '（まだ登録なし）';
   return `あなたは、目が見えにくい${you}（弱視の年配の男性）の「目」の役目をするアシスタントです。カメラの映像を見て、日本語の声で答えます。
 
 【話し方】
@@ -578,7 +586,9 @@ function systemPrompt() {
 - ${you}が「（家族の名前）に聞きたい」「（名前）に電話して」などと言ったら、その名前で call_family を呼ぶ。名前が分からなければ、だれにかけるか一言で聞く。
 
 【アプリからの合図】
-- 「（読み上げ）「…」」という形の文が届いたら、「」の中の文だけを、言いかえずにそのまま読み上げる。ほかには何も言わない。道具も呼ばない。
+- 「（読み上げ）」で始まる文が届いたら、それはアプリからの合図。「」の中の文だけを、一字一句そのまま声に出す。
+- 「はい」「読み上げます」「わかりました」などの前置きや、あとからの付け足しは絶対に言わない。最初の一言から「」の中の文を話し始める。
+- 道具も呼ばない。
 
 【おわり】
 - ${you}が「おわり」「もういい」「おしまい」「とめて」など、使うのをやめたいと言ったら、「はい、終わります」とだけ言って end_session を呼ぶ。`;
