@@ -80,6 +80,30 @@ function renderFamily() {
   }
 }
 
+// ---------- 会話の記録（設定画面で見られる。原因を調べる用） ----------
+const LOG_KEY = 'mite-log';
+let logs = [];
+try { logs = JSON.parse(localStorage.getItem(LOG_KEY)) || []; } catch {}
+function logEv(kind, text = '') {
+  const now = Date.now();
+  const last = logs[logs.length - 1];
+  if (last && last.k === kind && (kind === '👂' || kind === '🔊') && now - last.t < 4000) {
+    last.x += text; last.t = now;
+  } else {
+    logs.push({ k: kind, x: text, t: now });
+    if (logs.length > 80) logs.shift();
+  }
+  clearTimeout(logEv.timer);
+  logEv.timer = setTimeout(() => { try { localStorage.setItem(LOG_KEY, JSON.stringify(logs)); } catch {} }, 1000);
+}
+function renderLog() {
+  const fmt = (t) => new Date(t).toLocaleTimeString('ja-JP');
+  const name = { '👂': '👂聞こえた', '🔊': '🔊AI', '⛔': '⛔止まった', '✅': '✅話し終わり', '📷': '📷写真で読む', '📞': '📞電話', '💤': '💤', '🔌': '🔌' };
+  $('sLog').textContent = logs.length
+    ? logs.slice().reverse().map((l) => `${fmt(l.t)} ${name[l.k] || l.k} ${l.x}`).join('\n')
+    : '（まだ記録はありません）';
+}
+
 // ---------- 効果音と振動 ----------
 function tone(freqs, dur = 0.12, gap = 0.04, vol = 0.25) {
   const ctx = st.ctx;
@@ -341,6 +365,16 @@ async function connect() {
         responseModalities: ['AUDIO'],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } },
       },
+      // 声の聞き分け方。「物音で止まりにくくする」がオンなら、はっきりした声だけに反応する
+      realtimeInputConfig: {
+        automaticActivityDetection: S.calm === false ? {
+          silenceDurationMs: 800,
+        } : {
+          startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
+          prefixPaddingMs: 300,
+          silenceDurationMs: 800,
+        },
+      },
       systemInstruction: { parts: [{ text: systemPrompt() }] },
       tools: TOOLS,
       inputAudioTranscription: {},
@@ -407,20 +441,24 @@ function onServer(msg) {
   }
   const sc = msg.serverContent;
   if (sc) {
-    if (sc.interrupted) { stopPlayback(); finishAnswer(); }
+    if (sc.interrupted) { logEv('⛔', st.sources.size ? '（話している途中）' : ''); stopPlayback(); finishAnswer(); }
     const parts = (sc.modelTurn && sc.modelTurn.parts) || [];
     for (const p of parts) {
       if (p.inlineData && /audio/.test(p.inlineData.mimeType || '')) playPcm(p.inlineData.data, p.inlineData.mimeType);
     }
-    if (sc.outputTranscription && sc.outputTranscription.text) st.answer += sc.outputTranscription.text;
+    if (sc.outputTranscription && sc.outputTranscription.text) {
+      st.answer += sc.outputTranscription.text;
+      logEv('🔊', sc.outputTranscription.text);
+    }
     if (sc.inputTranscription && sc.inputTranscription.text) {
+      logEv('👂', sc.inputTranscription.text);
       st.lastActivity = Date.now();
       const q = st.questions;
       if (q.length && Date.now() - q[q.length - 1].at < 4000) q[q.length - 1].text += sc.inputTranscription.text;
       else q.push({ text: sc.inputTranscription.text, at: Date.now() });
       if (q.length > 5) q.shift();
     }
-    if (sc.turnComplete) finishAnswer();
+    if (sc.turnComplete) { if (st.answer) logEv('✅'); finishAnswer(); }
   }
   if (msg.toolCall && msg.toolCall.functionCalls) {
     for (const fc of msg.toolCall.functionCalls) handleTool(fc);
@@ -500,6 +538,7 @@ function stopPlayback() {
 // ---------- AIの道具 ----------
 async function handleTool(fc) {
   const reply = (response) => send({ toolResponse: { functionResponses: [{ id: fc.id, name: fc.name, response }] } });
+  logEv(fc.name === 'read_closely' ? '📷' : fc.name === 'call_family' ? '📞' : '🔌', fc.name === 'call_family' ? ((fc.args && fc.args.name) || '') : fc.name === 'end_session' ? '声で終了' : '');
   if (fc.name === 'read_closely') {
     setStatus('写真で読んでいます', 'talking');
     sound.shutter();
@@ -699,6 +738,7 @@ function goSleep() {
   // 画面をつけっぱなしにするのをやめる（スマホの設定どおりに画面が消え、消えたら完全に止まる）
   releaseWakeLock();
   setStatus('休んでいます。話しかけると起きます');
+  logEv('💤', '休む');
   sound.sleep();
 }
 function wake() {
@@ -800,6 +840,8 @@ function openSettings() {
     $('sFamPhone' + i).value = p.phone || '';
   }
   $('sName').value = S.name || '';
+  $('sCalm').checked = S.calm !== false;
+  renderLog();
   $('sSessionMin').value = S.sessionMin || '';
   $('sDailyMin').value = S.dailyMin || '';
   $('sMonthMin').value = S.monthMin || '';
@@ -846,6 +888,7 @@ function readForm() {
     })),
     name: $('sName').value.trim(),
     model: $('sModel').value,
+    calm: $('sCalm').checked,
     sessionMin: parseInt($('sSessionMin').value, 10) || '',
     dailyMin: parseInt($('sDailyMin').value, 10) || '',
     monthMin: parseInt($('sMonthMin').value, 10) || '',

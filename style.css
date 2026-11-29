@@ -89,4 +89,9 @@ html, body {
 }
 #settings .row button + button { background: #ddd; }
 #settings .note { color: #bbb; font-size: 16px; line-height: 1.5; }
+#settings label:has(> input[type=checkbox]) { display: flex; gap: 10px; align-items: flex-start; }
+#settings input[type=checkbox] { display: inline; width: 28px; height: 28px; margin: 0; flex: 0 0 auto; }
+#settings details { margin: 18px 0; }
+#settings summary { font-weight: 700; padding: 8px 0; }
+#sLog { white-space: pre-wrap; font-size: 15px; line-height: 1.5; background: #000; border: 1px solid #444; border-radius: 8px; padding: 10px; max-height: 60vh; overflow-y: auto; user-select: text; }
 [hidden] { display: none !important; }

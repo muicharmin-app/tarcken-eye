@@ -71,7 +71,13 @@
     <label>会話するAI（ふつうは「自動」のまま）
       <select id="sModel"><option value="">自動で選ぶ</option></select>
     </label>
+    <label><input id="sCalm" type="checkbox"> 物音で止まりにくくする（風の音などでAIが話をやめてしまうとき）</label>
     <p id="sInfo" class="note"></p>
+    <details>
+      <summary>会話の記録（原因を調べる用）</summary>
+      <p class="note">「⛔止まった」は、AIが話している途中に声や物音を聞いて話をやめたところです。そのすぐ後の「👂聞こえた」が空なら、物音に反応しています。</p>
+      <pre id="sLog"></pre>
+    </details>
     <div class="row">
       <button id="sSave" type="button">保存して始める</button>
       <button id="sTest" type="button">送り先をテスト</button>
