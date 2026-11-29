@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-22'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-23'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -316,7 +316,11 @@ function speakBuiltin(text) {
 // 会話のAIとつながっていれば、AI本人に読み上げてもらう（声がそろう・回数制限なし）。
 // つながっていなければ、スマホに保存済みの声 → スマホの読み上げ機能 の順に試す。
 async function say(text) {
-  if (st.ready && !st.ended && st.ws && st.ws.readyState === 1) {
+  if (st.ready && !st.ended && st.ws && st.ws.readyState === 1) return sayLive(text);
+  return sayLocal(text);
+}
+async function sayLive(text) {
+  {
     logEv('🔈', `AIに読み上げ依頼「${text}」`);
     const done = new Promise((resolve) => {
       st.announceWaiters = st.announceWaiters || [];
@@ -325,8 +329,9 @@ async function say(text) {
     });
     send({ clientContent: { turns: [{ role: 'user', parts: [{ text: `（読み上げ）「${text}」` }] }], turnComplete: true } });
     await done;
-    return;
   }
+}
+async function sayLocal(text) {
   try { if (st.sayingSrc) st.sayingSrc.stop(); } catch {}
   const v = st.ctx && st.ctx.state === 'running' ? await ttsGet(text, 0, true) : null;
   st.sayCount = (st.sayCount || 0) + 1; // 流している間だけ、マイクの音をAIに送らない
@@ -378,13 +383,14 @@ async function start() {
     return;
   }
   keepScreenOn();
+  watchCamera();
   st.wantOpen = true;
   connect();
   if (!st.idleTimer) st.idleTimer = setInterval(checkIdle, 5000);
 }
 
-async function startMedia() {
-  if (st.stream && st.stream.getTracks().every((t) => t.readyState === 'live')) return;
+async function startMedia(force = false) {
+  if (!force && st.stream && st.stream.getTracks().every((t) => t.readyState === 'live')) return;
   if (st.stream) st.stream.getTracks().forEach((t) => t.stop());
   st.stream = await navigator.mediaDevices.getUserMedia({
     video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
@@ -405,6 +411,27 @@ async function startMedia() {
   }
   src.connect(node);
   st.mic = { src, node };
+}
+
+// カメラの見張り：映像が止まっていたら、カメラをつなぎ直す（起動時にまれに固まるため）
+function watchCamera() {
+  clearInterval(st.camWatch);
+  st.camStall = 0;
+  st.lastVT = -1;
+  st.camWatch = setInterval(async () => {
+    if (st.ended || st.stopping || document.hidden || !st.stream || st.camFixing) return;
+    const v = $('video');
+    const t = v.currentTime;
+    const stuck = t === st.lastVT || v.videoWidth === 0 || v.paused;
+    st.lastVT = t;
+    st.camStall = stuck ? st.camStall + 1 : 0;
+    if (st.camStall < 2) return; // 約4秒止まっていたら
+    st.camFixing = true;
+    st.camStall = 0;
+    logEv('📹', '映像が止まったので、カメラをつなぎ直し');
+    try { await startMedia(true); } catch (e) { logEv('📹', `つなぎ直し失敗：${e.message || e}`); }
+    st.camFixing = false;
+  }, 2000);
 }
 
 async function keepScreenOn() {
@@ -804,7 +831,7 @@ async function handleTool(fc) {
     reply({ result: '終わります。' });
     // AIの「はい、終わります」を最後まで聞かせてから止める
     const t0 = Date.now();
-    const waitEnd = () => (st.sources.size && Date.now() - t0 < 5000) ? setTimeout(waitEnd, 200) : stopAll('user');
+    const waitEnd = () => (st.sources.size && Date.now() - t0 < 5000) ? setTimeout(waitEnd, 200) : stopAll('user', { quiet: true });
     setTimeout(waitEnd, 600);
   } else if (fc.name === 'call_family') {
     const fam = family();
@@ -1082,25 +1109,23 @@ const END_TEXT = {
   day: ['今日の分は<br>おわりです', '下のボタンで<br>電話はできます', '今日使える時間が終わりました。家族のボタンで電話はできます。'],
   month: ['今月の分は<br>おわりです', '下のボタンで<br>電話はできます', '今月使える時間が終わりました。家族のボタンで電話はできます。'],
 };
-function stopAll(reason = 'user') {
+function stopAll(reason = 'user', opts = {}) {
+  if (st.stopping) return;
+  st.stopping = true;
   // 写真で読んでいる途中なら、それも止める
   clearInterval(st.ticker);
   st.ticker = null;
   if (st.readAbort) { try { st.readAbort.abort(); } catch {} }
+  const live = st.ready && st.ws && st.ws.readyState === 1;
+  // 画面はすぐ「おわりました」にする。AIへの映像と声はここで送るのをやめる
   st.ended = true;
   st.endReason = reason;
   st.wantOpen = false;
   st.sleeping = false;
   st.ready = false;
-  st.greeted = false;
-  st.handle = null;
   clearTimeout(st.retryTimer);
   stopFrames();
   stopPlayback();
-  if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'end'); }
-  if (st.stream) st.stream.getTracks().forEach((t) => t.stop());
-  st.stream = null;
-  $('video').srcObject = null;
   releaseWakeLock();
   const [msg, sub, speech] = END_TEXT[reason] || END_TEXT.user;
   $('endMsg').innerHTML = msg;
@@ -1109,14 +1134,36 @@ function stopAll(reason = 'user') {
   $('endBtn').hidden = true;
   setStatus('');
   sound.sleep();
-  say(speech).then(() => {
+  const stopMedia = () => {
+    if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'end'); }
+    if (st.stream) st.stream.getTracks().forEach((t) => t.stop());
+    st.stream = null;
+    $('video').srcObject = null;
+  };
+  (async () => {
+    if (!opts.quiet) {
+      if (live) {
+        // マイクを止める前に、会話のAIに言ってもらう（止めた直後は音の出口が切り替わり、声がつっかえるため）
+        await sayLive(speech);
+        await new Promise((r) => setTimeout(r, 300));
+      } else {
+        stopMedia();
+        await new Promise((r) => setTimeout(r, 900)); // 音の出口の切り替えが終わるのを待つ
+        await sayLocal(speech);
+      }
+    }
+    stopMedia();
+    st.greeted = false;
+    st.handle = null;
+    st.stopping = false;
     // ホーム画面から開いたアプリなら、閉じられることがある（閉じられなくても止まっているので大丈夫）
     if (reason === 'user') { try { window.close(); } catch {} }
-  });
+  })();
 }
 $('endBtn').addEventListener('click', () => { buzz(200); stopAll('user'); });
 $('endCover').addEventListener('click', async () => {
   if (longPressed) { longPressed = false; return; }
+  if (st.stopping) return; // 終わる途中（「終わりました」を言っている間）
   const over = overLimit();
   if (over) { buzz([100, 80, 100]); say(END_TEXT[over][2]); return; }
   if (st.ctx && st.ctx.state === 'suspended') { try { await st.ctx.resume(); } catch {} }
