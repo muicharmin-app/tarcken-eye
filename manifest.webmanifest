@@ -1,6 +1,6 @@
 {
-  "name": "見て話す",
-  "short_name": "見て話す",
+  "name": "みてちょう",
+  "short_name": "みてちょう",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

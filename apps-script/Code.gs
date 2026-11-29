@@ -1,5 +1,5 @@
 /**
- * 「見て話す」写真の受け口（Google Apps Script）
+ * 「みてちょう」写真の受け口（Google Apps Script）
  *
  * お父さんのスマホから届いた写真とAIの答えを
  *   1) Googleドライブのフォルダに保存し
@@ -21,7 +21,7 @@ const EMAILS = {
   // 'りさ': '',
 };
 const ALWAYS_CC = '';                   // 毎回コピーを受け取る人（いなければ空のまま）
-const FOLDER_NAME = '見て話す 写真';    // 写真を保存するドライブのフォルダ名
+const FOLDER_NAME = 'みてちょう 写真';    // 写真を保存するドライブのフォルダ名
 // ================
 
 function doPost(e) {
@@ -34,7 +34,7 @@ function doPost(e) {
 
     const when = Utilities.formatDate(new Date(data.time || Date.now()), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
     const blob = data.image
-      ? Utilities.newBlob(Utilities.base64Decode(data.image), 'image/jpeg', `見て話す_${when.replace(/[: ]/g, '-')}.jpg`)
+      ? Utilities.newBlob(Utilities.base64Decode(data.image), 'image/jpeg', `みてちょう_${when.replace(/[: ]/g, '-')}.jpg`)
       : null;
     const file = blob ? folder_().createFile(blob) : null;
 
@@ -52,7 +52,7 @@ function doPost(e) {
       file ? file.getUrl() : '（写真なし：カメラが止まっていました）',
     ].join('\n');
 
-    const opts = { name: '見て話す' };
+    const opts = { name: 'みてちょう' };
     if (blob) opts.attachments = [blob];
     if (ALWAYS_CC && ALWAYS_CC !== to) opts.cc = ALWAYS_CC;
     MailApp.sendEmail(to, subject, body, opts);
@@ -75,5 +75,5 @@ function text_(s) {
 // 設定のあと、エディタでこの関数を一度「実行」すると、許可の画面が出ます（最初の1回だけ）。
 function setupTest() {
   folder_();
-  MailApp.sendEmail(Session.getActiveUser().getEmail(), '見て話す：設定テスト', 'Apps Script の許可が完了しました。');
+  MailApp.sendEmail(Session.getActiveUser().getEmail(), 'みてちょう：設定テスト', 'Apps Script の許可が完了しました。');
 }
