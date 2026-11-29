@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-20'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-21'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -185,11 +185,11 @@ async function ttsModel() {
   }
   return ttsModelP;
 }
-async function ttsGet(text, timeoutMs = 8000) {
+async function ttsGet(text, timeoutMs = 8000, cacheOnly = false) {
   const keyUrl = `https://voice.local/${encodeURIComponent(VOICE + '|' + text)}`;
   let cache = null;
   try { cache = await caches.open(TTS_CACHE); const hit = await cache.match(keyUrl); if (hit) return await hit.json(); } catch {}
-  if (!S.key) return null;
+  if (!S.key || cacheOnly) return null;
   if (Date.now() < (st.ttsWaitUntil || 0)) return null; // 回数制限で休み中
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
@@ -312,10 +312,23 @@ function speakBuiltin(text) {
   });
 }
 // お知らせを話す。話している間はマイクの音をAIに送らない（AIがお知らせに反応しないように）
+// お知らせを話す。
+// 会話のAIとつながっていれば、AI本人に読み上げてもらう（声がそろう・回数制限なし）。
+// つながっていなければ、スマホに保存済みの声 → スマホの読み上げ機能 の順に試す。
 async function say(text) {
+  if (st.ready && !st.ended && st.ws && st.ws.readyState === 1) {
+    logEv('🔈', `AIに読み上げ依頼「${text}」`);
+    const done = new Promise((resolve) => {
+      st.announceWaiters = st.announceWaiters || [];
+      st.announceWaiters.push(resolve);
+      setTimeout(resolve, 8000);
+    });
+    send({ clientContent: { turns: [{ role: 'user', parts: [{ text: `（読み上げ）「${text}」` }] }], turnComplete: true } });
+    await done;
+    return;
+  }
   try { if (st.sayingSrc) st.sayingSrc.stop(); } catch {}
-  // 声を作る（または保存した声を出す）。作っている間はマイクを止めない
-  const v = st.ctx && st.ctx.state === 'running' ? await ttsGet(text, 4000) : null;
+  const v = st.ctx && st.ctx.state === 'running' ? await ttsGet(text, 0, true) : null;
   st.sayCount = (st.sayCount || 0) + 1; // 流している間だけ、マイクの音をAIに送らない
   try {
     if (v) await playVoice({ ...v, text });
@@ -323,6 +336,11 @@ async function say(text) {
   } finally {
     st.sayCount--;
   }
+}
+function announceDone() {
+  const ws = st.announceWaiters || [];
+  st.announceWaiters = [];
+  ws.forEach((r) => r());
 }
 
 // ---------- 起動 ----------
@@ -495,6 +513,9 @@ function systemPrompt() {
 - 薬・お金・契約など大事な判断が要るときは「念のため家族にも聞いてみましょうか」と勧める。
 - ${you}が「（家族の名前）に聞きたい」「（名前）に電話して」などと言ったら、その名前で call_family を呼ぶ。名前が分からなければ、だれにかけるか一言で聞く。
 
+【アプリからの合図】
+- 「（読み上げ）「…」」という形の文が届いたら、「」の中の文だけを、言いかえずにそのまま読み上げる。ほかには何も言わない。道具も呼ばない。
+
 【おわり】
 - ${you}が「おわり」「もういい」「おしまい」「とめて」など、使うのをやめたいと言ったら、「はい、終わります」とだけ言って end_session を呼ぶ。`;
 }
@@ -633,7 +654,6 @@ function onServer(msg) {
       // 「ピポッ」と重ならないよう、少し待ってから話す
       new Promise((r) => setTimeout(r, 500)).then(() => say('はい、見えています。どうぞ。')).then(() => {
         st.lastActivity = Date.now();
-        warmVoices();
       });
     } else {
       // 休み明けなら、起きるきっかけになった声を先に送る
@@ -643,6 +663,7 @@ function onServer(msg) {
   }
   const sc = msg.serverContent;
   if (sc) {
+    if (sc.interrupted) { announceDone(); }
     if (sc.interrupted) { logEv('⛔', st.sources.size ? '（話している途中）' : ''); stopPlayback(); finishAnswer(); }
     const parts = (sc.modelTurn && sc.modelTurn.parts) || [];
     for (const p of parts) {
@@ -664,7 +685,7 @@ function onServer(msg) {
       else q.push({ text: sc.inputTranscription.text, at: Date.now() });
       if (q.length > 5) q.shift();
     }
-    if (sc.turnComplete) { if (st.answer) logEv('✅'); finishAnswer(); }
+    if (sc.turnComplete) { if (st.answer) logEv('✅'); finishAnswer(); announceDone(); }
   }
   if (msg.toolCall && msg.toolCall.functionCalls) {
     for (const fc of msg.toolCall.functionCalls) handleTool(fc);
@@ -813,7 +834,6 @@ async function capture() {
   sound.shutter();
   setStatus('撮りました', 'talking');
   logEv('📷', `撮影 ${((Date.now() - t0) / 1000).toFixed(1)}秒`);
-  if (!st.ended) say('撮りました。');
   return photo;
 }
 // お父さんの言葉に「詳しく」「読んで」などがあれば、AIが決めるのを待たずに先に撮る
@@ -926,7 +946,11 @@ async function askFamily(person, btn) {
   stopPlayback();
   const who = person.name;
   setStatus(`${who}さんに送っています`, 'talking');
-  const saying = say(`${who}さんに写真を送って、電話をかけます。`);
+  const phone = (person.phone || '').replace(/[^\d+]/g, '');
+  // 案内は1回にまとめる（送っている間に話す）
+  const saying = say(phone
+    ? `${who}さんに写真を送って、電話をかけます。電話の画面が出たら、緑のボタンを押してください。`
+    : `${who}さんの電話番号が設定されていません。`);
 
   try {
     if (S.hook) {
@@ -941,13 +965,10 @@ async function askFamily(person, btn) {
   }
   await saying;
 
-  const phone = (person.phone || '').replace(/[^\d+]/g, '');
   if (!phone) {
     setStatus('電話番号が未設定です', 'error');
     sound.error();
-    await say(`${who}さんの電話番号が設定されていません。`);
   } else {
-    await say('電話の画面が出たら、緑のボタンを押してください。');
     location.href = 'tel:' + phone;
   }
   st.busySon = false;
