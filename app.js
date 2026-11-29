@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-31'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-32'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -1167,34 +1167,47 @@ function endText(reason) {
 // 「今日の分はおわり」の画面で、まん中を3秒長押しすると、今日の制限を解除する
 // （電話で家族に頼まれたときの操作。1か月の上限は解除しない）
 // 遠隔解除：家族が解除リンクを開いたかを、受け口（Apps Script）に確かめに行く
+// 返す値：'month'（今月の分も解除）／'day'（今日の分を解除）／null
 async function checkRemoteUnlock() {
-  if (!S.hook || !S.token) return false;
+  if (!S.hook || !S.token) return null;
   try {
     const url = `${S.hook}?action=status&token=${encodeURIComponent(S.token)}&t=${Date.now()}`;
-    const r = await fetch(url);
-    const j = await r.json();
+    const j = await (await fetch(url)).json();
     const today = new Date().toLocaleDateString('sv-SE');
+    if (j.unlockMonth === today.slice(0, 7) && j.unlockMonthAt > (S.lastUnlockMonthAt || 0)) {
+      S.lastUnlockMonthAt = j.unlockMonthAt;
+      saveSettings(S);
+      logEv('🔓', '家族が遠隔で今月の分を解除');
+      return 'month';
+    }
     if (j.unlockDay === today && j.unlockAt > (S.lastUnlockAt || 0)) {
       S.lastUnlockAt = j.unlockAt;
       saveSettings(S);
-      logEv('🔓', '家族が遠隔で解除');
-      return true;
+      logEv('🔓', '家族が遠隔で今日の分を解除');
+      return 'day';
     }
   } catch (e) {
     logEv('🔓', `遠隔解除の確認に失敗：${e.message || e}`);
   }
-  return false;
+  return null;
 }
-// 「今日の分はおわり」の間、30秒ごとに確かめる（最大6時間）
+// 「今日（今月）の分はおわり」の間、30秒ごとに確かめる（最大6時間）
 function watchRemoteUnlock() {
   clearInterval(st.unlockWatch);
   const t0 = Date.now();
+  const limited = () => st.ended && (st.endReason === 'day' || st.endReason === 'month');
   const tick = async () => {
-    if (!(st.ended && st.endReason === 'day') || Date.now() - t0 > 6 * 3600 * 1000) {
-      clearInterval(st.unlockWatch);
-      return;
+    if (!limited() || Date.now() - t0 > 6 * 3600 * 1000) { clearInterval(st.unlockWatch); return; }
+    const got = await checkRemoteUnlock();
+    if (!got || !limited()) return;
+    if (got === 'month') {
+      const u = usage();
+      u.monthMs = 0;
+      try { localStorage.setItem('mite-usage', JSON.stringify(u)); } catch {}
+      unlockToday();
+    } else if (st.endReason === 'day') {
+      unlockToday();
     }
-    if (await checkRemoteUnlock() && st.ended && st.endReason === 'day') unlockToday();
   };
   tick();
   st.unlockWatch = setInterval(tick, 30000);
@@ -1226,7 +1239,7 @@ function stopAll(reason = 'user', opts = {}) {
   stopPlayback();
   releaseWakeLock();
   const [msg, sub, speech] = endText(reason);
-  if (reason === 'day') watchRemoteUnlock();
+  if (reason === 'day' || reason === 'month') watchRemoteUnlock();
   $('endMsg').innerHTML = msg;
   $('endSub').innerHTML = sub;
   $('endCover').hidden = false;
@@ -1336,16 +1349,18 @@ async function fillModels() {
     $('sInfo').textContent = 'APIキーを確かめられませんでした：' + (e.message || e);
   } finally { S.key = keep; }
 }
-function unlockLink(f = S) {
-  return f.hook && f.token ? `${f.hook}?action=unlock&token=${encodeURIComponent(f.token)}` : '';
+function unlockLink(f = S, month = false) {
+  return f.hook && f.token ? `${f.hook}?action=unlock&token=${encodeURIComponent(f.token)}${month ? '&scope=month' : ''}` : '';
 }
-$('sUnlockCopy').addEventListener('click', async () => {
-  const link = unlockLink(readForm());
-  if (!link) { $('sUnlockCopy').textContent = '送り先URLと合言葉を先に入れて'; return; }
-  try { await navigator.clipboard.writeText(link); $('sUnlockCopy').textContent = 'コピーしました'; }
-  catch { $('sUnlockCopy').textContent = 'コピーできませんでした'; }
-  setTimeout(() => { $('sUnlockCopy').textContent = '遠隔解除リンクをコピー'; }, 2500);
-});
+for (const [id, month, label] of [['sUnlockCopy', false, '遠隔解除リンク（今日）をコピー'], ['sUnlockMonthCopy', true, '遠隔解除リンク（今月）をコピー']]) {
+  $(id).addEventListener('click', async () => {
+    const link = unlockLink(readForm(), month);
+    if (!link) { $(id).textContent = '送り先URLと合言葉を先に入れて'; return; }
+    try { await navigator.clipboard.writeText(link); $(id).textContent = 'コピーしました'; }
+    catch { $(id).textContent = 'コピーできませんでした'; }
+    setTimeout(() => { $(id).textContent = label; }, 2500);
+  });
+}
 function showUsage() {
   const u = usage(), L = limits();
   const m = (ms) => Math.round(ms / 60000);
