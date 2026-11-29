@@ -52,12 +52,13 @@ html, body {
 #status.talking { color: var(--busy); }
 #status.error { color: #ff6b6b; }
 #family {
-  flex: 0 0 26%;
+  flex: 0 0 17%; /* 1〜2人（1段）のとき。3〜4人（2段）は下で少し高く */
   display: grid; gap: 6px; padding: 6px;
   padding-bottom: max(env(safe-area-inset-bottom), 6px);
   grid-template-columns: 1fr 1fr;
 }
 #family.n1 { grid-template-columns: 1fr; }
+#family.n3, #family.n4 { flex-basis: 22%; }
 #family.n3 > button:last-child { grid-column: 1 / -1; }
 #family button, #startCover {
   border: 0; margin: 0; cursor: pointer; border-radius: 14px;
