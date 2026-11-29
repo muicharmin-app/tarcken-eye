@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-10'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-12'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -107,8 +107,27 @@ function renderLog() {
     : '（まだ記録はありません）';
 }
 
+// ---------- 音の出口（すべての音の大きさをそろえる） ----------
+// コンプレッサー：大きすぎる音を抑え、小さい音を持ち上げる。最後に全体の音量を上げる。
+function out() {
+  const ctx = st.ctx;
+  if (!st.outNode || st.outNode.context !== ctx) {
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -30;
+    comp.knee.value = 12;
+    comp.ratio.value = 6;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.25;
+    const master = ctx.createGain();
+    master.gain.value = 2.0;
+    comp.connect(master).connect(ctx.destination);
+    st.outNode = comp;
+  }
+  return st.outNode;
+}
+
 // ---------- 効果音と振動 ----------
-function tone(freqs, dur = 0.12, gap = 0.04, vol = 0.25) {
+function tone(freqs, dur = 0.12, gap = 0.04, vol = 0.35) {
   const ctx = st.ctx;
   if (!ctx) return;
   let t = ctx.currentTime + 0.01;
@@ -118,7 +137,7 @@ function tone(freqs, dur = 0.12, gap = 0.04, vol = 0.25) {
     g.gain.setValueAtTime(0, t);
     g.gain.linearRampToValueAtTime(vol, t + 0.01);
     g.gain.linearRampToValueAtTime(0, t + dur);
-    o.connect(g).connect(ctx.destination);
+    o.connect(g).connect(out());
     o.start(t); o.stop(t + dur + 0.02);
     t += dur + gap;
   }
@@ -137,34 +156,133 @@ function shutterSound() {
     const f = ctx.createBiquadFilter();
     f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 0.8;
     const g = ctx.createGain(); g.gain.value = vol;
-    src.connect(f).connect(g).connect(ctx.destination);
+    src.connect(f).connect(g).connect(out());
     src.start(ctx.currentTime + at);
   };
-  burst(0, 0.035, 1.6, 2500);    // カ
-  burst(0.07, 0.14, 1.2, 4500);  // シャッ
+  burst(0, 0.035, 1.0, 2500);    // カ
+  burst(0.07, 0.14, 0.8, 4500);  // シャッ
 }
 const sound = {
   ready: () => { tone([660, 880]); buzz(80); },
   sleep: () => { tone([660, 440], 0.18); buzz([60, 80, 60]); },
   shutter: () => { shutterSound(); buzz(150); },
-  tick: () => tone([520], 0.06, 0, 0.12),
+  tick: () => tone([520], 0.06, 0, 0.2),
   press: () => { tone([880, 1100, 1320], 0.1); buzz([200, 100, 200]); },
   error: () => { tone([300, 220], 0.25); buzz([400, 150, 400]); },
 };
 function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch {} }
 
-// アプリ自身のお知らせは、スマホの読み上げ機能で話す
-function say(text) {
+// ---------- アプリ自身のお知らせの声 ----------
+// Chrome は「画面をさわる前」はスマホの読み上げ機能で声を出させないことがある。
+// そこで、Google の読み上げAI（TTS）で声を作り、AIの返事と同じ通り道（AudioContext）で流す。
+// 作った声はスマホに保存して使い回す（2回目からは通信も料金もかからない）。
+const TTS_CACHE = 'mite-voice-v1';
+let ttsModelP = null;
+async function ttsModel() {
+  if (!ttsModelP) {
+    ttsModelP = (async () => {
+      try {
+        const c = JSON.parse(localStorage.getItem('mite-tts-model') || 'null');
+        if (c && Date.now() - c.at < 7 * 24 * 3600 * 1000) return c.name;
+      } catch {}
+      const r = await fetch(`${API}/models?pageSize=1000`, { headers: { 'x-goog-api-key': S.key } });
+      if (!r.ok) throw new Error('models ' + r.status);
+      const ms = ((await r.json()).models || []).filter((m) =>
+        /tts/.test(m.name) && (m.supportedGenerationMethods || []).includes('generateContent'));
+      const score = (n) => (/lite/.test(n) ? 0 : 5) + (/preview/.test(n) ? -1 : 0)
+        + parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]) * 10;
+      ms.sort((a, b) => score(b.name) - score(a.name));
+      if (!ms.length) throw new Error('読み上げAIなし');
+      const name = ms[0].name;
+      try { localStorage.setItem('mite-tts-model', JSON.stringify({ name, at: Date.now() })); } catch {}
+      return name;
+    })().catch((e) => { ttsModelP = null; throw e; });
+  }
+  return ttsModelP;
+}
+async function ttsGet(text, timeoutMs = 8000) {
+  const keyUrl = `https://voice.local/${encodeURIComponent(VOICE + '|' + text)}`;
+  let cache = null;
+  try { cache = await caches.open(TTS_CACHE); const hit = await cache.match(keyUrl); if (hit) return await hit.json(); } catch {}
+  if (!S.key) return null;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const model = await ttsModel();
+    const r = await fetch(`${API}/${model}:generateContent`, {
+      method: 'POST', signal: ac.signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.key },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } },
+        },
+      }),
+    });
+    if (!r.ok) throw new Error(`tts ${r.status}`);
+    const j = await r.json();
+    const part = ((j.candidates || [])[0]?.content?.parts || []).find((p) => p.inlineData);
+    if (!part) throw new Error('tts 音声なし');
+    const v = { data: part.inlineData.data, mime: part.inlineData.mimeType };
+    try { if (cache) await cache.put(keyUrl, new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json' } })); } catch {}
+    return v;
+  } catch (e) {
+    logEv('🔈', `声を作れず：${e.message || e}`);
+    return null;
+  } finally { clearTimeout(timer); }
+}
+// よく使うお知らせの声を、先に作っておく
+async function warmVoices() {
+  const list = ['はい、見えています。どうぞ。', '撮りました。', 'あと1分で、いったん終わります。',
+    '電話の画面が出たら、緑のボタンを押してください。', 'インターネットにつながりません。少し待ってください。',
+    ...Object.values(END_TEXT).map((t) => t[2]),
+    ...family().map((p) => `${p.name}さんに写真を送って、電話をかけます。`)];
+  for (const t of list) { if (st.ended) return; await ttsGet(t, 20000); }
+}
+function playVoice(v) {
+  return new Promise((resolve) => {
+    try {
+      const rate = parseInt((/rate=(\d+)/.exec(v.mime || '') || [])[1] || '24000', 10);
+      const bytes = b64ToBytes(v.data);
+      const n = bytes.length >> 1;
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const buf = st.ctx.createBuffer(1, n, rate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
+      const src = st.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(out());
+      st.sayingSrc = src;
+      src.onended = () => { if (st.sayingSrc === src) st.sayingSrc = null; resolve(); };
+      src.start();
+    } catch { resolve(); }
+  });
+}
+function speakBuiltin(text) {
   return new Promise((resolve) => {
     try {
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'ja-JP'; u.rate = 0.95;
-      u.onend = u.onerror = () => resolve();
+      u.onend = () => resolve();
+      u.onerror = (e) => { logEv('🔈', `読み上げ失敗：${e.error}`); resolve(); };
       speechSynthesis.cancel();
       speechSynthesis.speak(u);
       setTimeout(resolve, 15000);
     } catch { resolve(); }
   });
+}
+// お知らせを話す。話している間はマイクの音をAIに送らない（AIがお知らせに反応しないように）
+async function say(text) {
+  st.sayCount = (st.sayCount || 0) + 1;
+  try {
+    try { if (st.sayingSrc) st.sayingSrc.stop(); } catch {}
+    const v = st.ctx && st.ctx.state === 'running' ? await ttsGet(text) : null;
+    if (v) await playVoice(v);
+    else await speakBuiltin(text);
+  } finally {
+    st.sayCount--;
+  }
 }
 
 // ---------- 起動 ----------
@@ -259,7 +377,7 @@ function onMic(ev) {
     st.loudCount = level > WAKE_LEVEL ? st.loudCount + 1 : 0;
     if (st.loudCount >= 6) wake(); // 約0.15秒つづけて声がしたら起きる
   }
-  if (!pcm || st.greeting) return;
+  if (!pcm || st.sayCount > 0) return;
   const b64 = bufToB64(pcm);
   if (st.ready && !st.sleeping && st.ws && st.ws.readyState === 1) {
     send({ realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } } });
@@ -466,12 +584,11 @@ function onServer(msg) {
       // はじめのあいさつは、スマホの読み上げ機能でアプリ自身が言う（確実で、料金もかからない）。
       // あいさつの間はマイクの音を送らない（AIがあいさつに反応しないように）。
       st.greeted = true;
-      st.greeting = true;
       st.preRoll = [];
       sound.ready();
       say('はい、見えています。どうぞ。').then(() => {
-        st.greeting = false;
         st.lastActivity = Date.now();
+        warmVoices();
       });
     } else {
       // 休み明けなら、起きるきっかけになった声を先に送る
@@ -556,7 +673,7 @@ function playPcm(b64, mime) {
   for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
   const src = st.ctx.createBufferSource();
   src.buffer = buf;
-  src.connect(st.ctx.destination);
+  src.connect(out());
   const t = Math.max(st.ctx.currentTime + 0.05, st.playTime);
   src.start(t);
   st.playTime = t + buf.duration;
@@ -582,7 +699,7 @@ async function handleTool(fc) {
   if (fc.name === 'read_closely') {
     // 撮る瞬間だけ動かさないでもらう → 撮れたら「カシャ」と声で知らせる → 読んでいる間は「ポ…」
     setStatus('動かさないで', 'talking');
-    tone([1000], 0.08, 0, 0.25);
+    tone([1000], 0.08, 0, 0.35);
     clearInterval(st.ticker);
     const ac = new AbortController();
     st.readAbort = ac;
@@ -596,8 +713,7 @@ async function handleTool(fc) {
       sound.shutter();
       setStatus('読んでいます（もう動かしてOK）', 'talking');
       if (!st.ended) {
-        st.greeting = true; // 「撮りました」をAIが聞き取らないように、その間マイクを送らない
-        say('撮りました。').then(() => { st.greeting = false; });
+        say('撮りました。');
         st.ticker = setInterval(sound.tick, 1500);
       }
       logEv('📷', `撮った（${sec()}秒・${Math.round(photo.length * 0.75 / 1024)}KB）`);
@@ -840,7 +956,6 @@ function stopAll(reason = 'user') {
   // 写真で読んでいる途中なら、それも止める
   clearInterval(st.ticker);
   st.ticker = null;
-  st.greeting = false;
   if (st.readAbort) { try { st.readAbort.abort(); } catch {} }
   st.ended = true;
   st.endReason = reason;
