@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-16'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-17'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -26,7 +26,7 @@ const DEFAULT_SESSION_MIN = 15, DEFAULT_DAILY_MIN = 30, DEFAULT_MONTH_MIN = 300;
 const WAKE_LEVEL = 0.05;           // 休んでいるときに「声がした」とみなす音の大きさ
 const FRAME_MS = 1000;             // カメラ画像を送る間隔
 const FRAME_MAX = 768;             // ライブで送る画像の長い辺（ピクセル）
-const PHOTO_MAX = 1800;            // 写真で読むときの長い辺（ピクセル）
+const PHOTO_MAX = 1600;            // 写真で読むときの長い辺（ピクセル）
 const READ_TIMEOUT_MS = 25000;     // 写真で読むのを待つ上限（これを過ぎたらあきらめて伝える）
 
 const $ = (id) => document.getElementById(id);
@@ -190,6 +190,7 @@ async function ttsGet(text, timeoutMs = 8000) {
   let cache = null;
   try { cache = await caches.open(TTS_CACHE); const hit = await cache.match(keyUrl); if (hit) return await hit.json(); } catch {}
   if (!S.key) return null;
+  if (Date.now() < (st.ttsWaitUntil || 0)) return null; // 回数制限で休み中
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
@@ -205,6 +206,7 @@ async function ttsGet(text, timeoutMs = 8000) {
         },
       }),
     });
+    if (r.status === 429) st.ttsWaitUntil = Date.now() + 60000; // 頼みすぎ：1分休む
     if (!r.ok) throw new Error(`tts ${r.status}`);
     const j = await r.json();
     const part = ((j.candidates || [])[0]?.content?.parts || []).find((p) => p.inlineData);
@@ -219,11 +221,20 @@ async function ttsGet(text, timeoutMs = 8000) {
 }
 // よく使うお知らせの声を、先に作っておく
 async function warmVoices() {
-  const list = ['はい、見えています。どうぞ。', '撮りました。', 'あと1分で、いったん終わります。',
-    '電話の画面が出たら、緑のボタンを押してください。', 'インターネットにつながりません。少し待ってください。',
-    ...Object.values(END_TEXT).map((t) => t[2]),
-    ...family().map((p) => `${p.name}さんに写真を送って、電話をかけます。`)];
-  for (const t of list) { if (st.ended) return; await ttsGet(t, 20000); }
+  // 回数制限にかからないよう、よく使うものだけを、10秒ずつ間をあけて作る（保存済みのものは飛ばす）
+  const list = ['はい、見えています。どうぞ。', '撮りました。', END_TEXT.user[2],
+    '電話の画面が出たら、緑のボタンを押してください。',
+    ...family().map((p) => `${p.name}さんに写真を送って、電話をかけます。`),
+    'あと1分で、いったん終わります。', END_TEXT.sleep[2]];
+  for (const t of list) {
+    if (st.ended) return;
+    let cached = false;
+    try { cached = !!(await (await caches.open(TTS_CACHE)).match(`https://voice.local/${encodeURIComponent(VOICE + '|' + t)}`)); } catch {}
+    if (cached) continue;
+    while (Date.now() < (st.ttsWaitUntil || 0)) { if (st.ended) return; await new Promise((r) => setTimeout(r, 5000)); }
+    await ttsGet(t, 20000);
+    await new Promise((r) => setTimeout(r, 10000));
+  }
 }
 // 声を作るAIが、言い終わったあとに付け足す余計な音を切り落とす。
 // 「言い終わるはずの時間」を過ぎてから、0.5秒以上の無音のあとに鳴る短い音は余計な音とみなす。
@@ -428,27 +439,30 @@ async function listModels() {
   const j = await r.json();
   return (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes('bidiGenerateContent'));
 }
+// 新しい世代のAIを最優先にする（同じ世代なら、音声向け・正式版を優先）
 function scoreModel(name) {
   let s = 0;
-  if (/native-audio/.test(name)) s += 100;
-  if (/live/.test(name)) s += 50;
-  if (/preview/.test(name)) s -= 3;
-  if (/exp/.test(name)) s -= 10;
   const v = name.match(/gemini-(\d+(?:\.\d+)?)/);
-  if (v) s += parseFloat(v[1]) * 10;
+  if (v) s += parseFloat(v[1]) * 100;
+  if (/native-audio/.test(name)) s += 3;
+  if (/live/.test(name)) s += 3;
+  if (/latest/.test(name)) s += 1;
+  if (/preview/.test(name)) s -= 2;
+  if (/exp/.test(name)) s -= 50;
+  if (/lite/.test(name)) s -= 5;
   return s;
 }
 async function pickModel() {
   if (S.model) return S.model;
   try {
-    const c = JSON.parse(localStorage.getItem('mite-auto-model') || 'null');
+    const c = JSON.parse(localStorage.getItem('mite-auto-model2') || 'null');
     if (c && Date.now() - c.at < 24 * 3600 * 1000) return c.name;
   } catch {}
   const models = await listModels();
   if (!models.length) throw new Error('Live API に使えるAIが見つかりません');
   models.sort((a, b) => scoreModel(b.name) - scoreModel(a.name));
   const name = models[0].name;
-  try { localStorage.setItem('mite-auto-model', JSON.stringify({ name, at: Date.now() })); } catch {}
+  try { localStorage.setItem('mite-auto-model2', JSON.stringify({ name, at: Date.now() })); } catch {}
   return name;
 }
 
@@ -579,7 +593,7 @@ async function connect() {
     // 古い続き番号やAIの名前が原因なら、次は使わない
     if (/handle|resum/i.test(ev.reason || '')) st.handle = null;
     if (/model|not found|not supported/i.test(ev.reason || '')) {
-      try { localStorage.removeItem('mite-auto-model'); } catch {}
+      try { localStorage.removeItem('mite-auto-model2'); } catch {}
     }
     if (st.wantOpen && !st.sleeping && !st.hiddenPaused) scheduleRetry();
   };
@@ -842,38 +856,65 @@ async function readPhoto(b64, focus, signal) {
 決まり：
 - 推測で数字や文字を補わない。少しでも自信のない数字や文字は、その項目に「読み取りにくい」と書く。
 - 文字が写っていない、ぼやけている、はみ出している場合は、そう書き、どうすれば読めるか（もう少し離す、近づける、明るくする等）を一言添える。`;
-  let lastErr;
-  const models = S.ocrModel ? [S.ocrModel, ...OCR_MODELS] : OCR_MODELS;
-  const tried = [];
-  // 1周目で全部断られたら、少し待ってもう1周（待つ上限は呼び出し側の25秒）
-  for (let round = 0; round < 2; round++) {
-  if (round) await new Promise((res) => setTimeout(res, 2000));
-  for (const m of [...new Set(models)]) {
-    if (signal && signal.aborted) throw lastErr || new Error('aborted');
+  // 1回のお願い（AIを1つ使う）。「じっくり考える」を最小にして速く返してもらう
+  const tryModel = async (m, sig, withCfg = true) => {
+    const thinking = /gemini-2\.5/.test(m) ? { thinkingBudget: 0 } : { thinkingLevel: 'LOW' };
     const r = await fetch(`${API}/models/${m}:generateContent`, {
-      signal,
+      signal: sig,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.key },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: b64 } }, { text: prompt }] }],
-        generationConfig: { temperature: 0 },
+        generationConfig: withCfg ? { temperature: 0, thinkingConfig: thinking } : { temperature: 0 },
       }),
     });
-    if (r.ok) {
-      const j = await r.json();
-      const text = ((j.candidates || [])[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
-      S.ocrModel = m;
-      return { text: text || '文字を読み取れませんでした。', model: m };
+    if (!r.ok) {
+      if (r.status === 400 && withCfg) return tryModel(m, sig, false); // 「考える」設定に未対応のAI
+      const body = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 100);
+      throw Object.assign(new Error(`${r.status} ${body}`), { status: r.status });
     }
-    const body = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 120);
-    tried.push(`${m}:${r.status}`);
-    logEv('📷', `${m} が使えず（${r.status}）→ 次を試す`);
-    lastErr = new Error(`全部だめでした［${tried.join(' ')}］ ${body}`);
-    // キーが無効・使用量の上限など、AIを変えても直らないものはすぐあきらめる
-    if (r.status === 401 || r.status === 403) throw lastErr;
-  }
-  }
-  throw lastErr;
+    const j = await r.json();
+    const text = ((j.candidates || [])[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+    return { text: text || '文字を読み取れませんでした。', model: m };
+  };
+  // 2つのAIに同時に頼み、早く返ってきた方を使う。だめなものは次のAIに交代（1つあたり最大12秒）
+  const order = [...new Set([S.ocrModel, ...OCR_MODELS].filter(Boolean))];
+  return new Promise((resolve, reject) => {
+    let idx = 0, active = 0, done = false;
+    const errs = [], ctrls = new Set();
+    const finish = (fn, v) => { if (done) return; done = true; ctrls.forEach((c) => c.abort()); fn(v); };
+    if (signal) signal.addEventListener('abort', () => finish(reject, new Error(`時間切れ［${errs.join(' ')}］`)));
+    const next = () => {
+      if (done) return;
+      if (idx >= order.length) {
+        if (active === 0) finish(reject, new Error(`全部だめでした［${errs.join(' ')}］`));
+        return;
+      }
+      const m = order[idx++];
+      active++;
+      const ac = new AbortController();
+      ctrls.add(ac);
+      const t = setTimeout(() => ac.abort(), 12000);
+      const t0 = Date.now();
+      tryModel(m, ac.signal).then((res) => {
+        S.ocrModel = m;
+        finish(resolve, res);
+      }).catch((e) => {
+        if (done) return;
+        const why = ac.signal.aborted ? '時間切れ' : String(e.status || e.message);
+        errs.push(`${m}:${why}`);
+        logEv('📷', `${m} が使えず（${why}・${Math.round((Date.now() - t0) / 1000)}秒）→ 次を試す`);
+        if (e.status === 401 || e.status === 403) finish(reject, e);
+      }).finally(() => {
+        clearTimeout(t);
+        ctrls.delete(ac);
+        active--;
+        next();
+      });
+    };
+    next();
+    next();
+  });
 }
 
 // ---------- 家族に聞く ----------
@@ -1155,7 +1196,7 @@ $('sCopy').addEventListener('click', async () => {
 $('sSave').addEventListener('click', async () => {
   S = readForm();
   saveSettings(S);
-  try { localStorage.removeItem('mite-auto-model'); } catch {}
+  try { localStorage.removeItem('mite-auto-model2'); } catch {}
   st.handle = null; st.greeted = false; st.lastError = '';
   $('settings').hidden = true;
   if (location.hash) history.replaceState(null, '', location.pathname);
