@@ -236,7 +236,7 @@ function onMic(ev) {
     st.loudCount = level > WAKE_LEVEL ? st.loudCount + 1 : 0;
     if (st.loudCount >= 6) wake(); // 約0.15秒つづけて声がしたら起きる
   }
-  if (!pcm) return;
+  if (!pcm || st.greeting) return;
   const b64 = bufToB64(pcm);
   if (st.ready && !st.sleeping && st.ws && st.ws.readyState === 1) {
     send({ realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } } });
@@ -312,10 +312,7 @@ function systemPrompt() {
 - ${you}が「（家族の名前）に聞きたい」「（名前）に電話して」などと言ったら、その名前で call_family を呼ぶ。名前が分からなければ、だれにかけるか一言で聞く。
 
 【おわり】
-- ${you}が「おわり」「もういい」「おしまい」「とめて」など、使うのをやめたいと言ったら、「はい、終わります」とだけ言って end_session を呼ぶ。
-
-【はじめ】
-- 「（はじまり）」という合図が来たら「はい、見えています。どうぞ。」とだけ言う。`;
+- ${you}が「おわり」「もういい」「おしまい」「とめて」など、使うのをやめたいと言ったら、「はい、終わります」とだけ言って end_session を呼ぶ。`;
 }
 
 const TOOLS = [{
@@ -442,13 +439,21 @@ function onServer(msg) {
     setStatus('聞いています');
     startFrames();
     sendFrame();
-    // 休み明けなら、起きるきっかけになった声を先に送る
-    for (const b64 of st.preRoll) send({ realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } } });
-    st.preRoll = [];
     if (!st.greeted) {
+      // はじめのあいさつは、スマホの読み上げ機能でアプリ自身が言う（確実で、料金もかからない）。
+      // あいさつの間はマイクの音を送らない（AIがあいさつに反応しないように）。
       st.greeted = true;
+      st.greeting = true;
+      st.preRoll = [];
       sound.ready();
-      send({ clientContent: { turns: [{ role: 'user', parts: [{ text: '（はじまり）' }] }], turnComplete: true } });
+      say('はい、見えています。どうぞ。').then(() => {
+        st.greeting = false;
+        st.lastActivity = Date.now();
+      });
+    } else {
+      // 休み明けなら、起きるきっかけになった声を先に送る
+      for (const b64 of st.preRoll) send({ realtimeInput: { audio: { data: b64, mimeType: 'audio/pcm;rate=16000' } } });
+      st.preRoll = [];
     }
   }
   const sc = msg.serverContent;
