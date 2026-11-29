@@ -52,9 +52,9 @@ html, body {
 #status.talking { color: var(--busy); }
 #status.error { color: #ff6b6b; }
 #family {
-  flex: 0 0 17%; /* 1〜2人（1段）のとき。3〜4人（2段）は下で少し高く */
-  display: grid; gap: 6px; padding: 6px;
-  padding-bottom: max(env(safe-area-inset-bottom), 6px);
+  flex: 0 0 15%; /* 1〜2人（1段）のとき。3〜4人（2段）は下で少し高く */
+  display: grid; gap: 4px; padding: 4px;
+  padding-bottom: max(env(safe-area-inset-bottom), 4px);
   grid-template-columns: 1fr 1fr;
 }
 #family.n1 { grid-template-columns: 1fr; }
@@ -65,8 +65,10 @@ html, body {
   font-family: inherit; font-weight: 900;
   background: var(--accent); color: var(--accent-fg);
 }
-#family button { font-size: clamp(30px, 9vw, 56px); line-height: 1.1; min-height: 0; }
-#family.n1 button { font-size: clamp(40px, 12vw, 72px); }
+/* 名前はボタンいっぱいに大きく（幅と高さの両方に収まる大きさ） */
+#family button { padding: 0; line-height: 1; min-height: 0; overflow: hidden; font-size: min(11vw, 11dvh); }
+#family.n1 button { font-size: min(19vw, 11.5dvh); }
+#family.n3 button, #family.n4 button { font-size: min(11vw, 7.5dvh); }
 #family button:active, #family button.busy { background: #fff; }
 #startCover {
   position: fixed; inset: 0; z-index: 10; border-radius: 0;
