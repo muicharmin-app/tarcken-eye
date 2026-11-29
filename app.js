@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-27'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-28'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -75,12 +75,49 @@ function renderFamily() {
     b.type = 'button';
     b.textContent = person.name;
     b.setAttribute('aria-label', `${person.name}に聞く`);
-    b.addEventListener('click', () => {
+    holdToPress(b, () => {
       if (st.ctx && st.ctx.state === 'suspended') st.ctx.resume();
       askFamily(person, b);
     });
     nav.appendChild(b);
   }
+}
+
+// 長押し（約1秒）で反応するボタン。ちょっと触っただけでは送らない。
+// 押している間は左から白く塗られていき、満タンで実行する。
+const HOLD_MS = 1000;
+function holdToPress(btn, action) {
+  let timer = null, fired = false;
+  btn.style.touchAction = 'none';
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+  btn.addEventListener('pointerdown', (e) => {
+    if (st.busySon) return;
+    fired = false;
+    try { btn.setPointerCapture(e.pointerId); } catch {}
+    btn.style.setProperty('--hold', `${HOLD_MS}ms`);
+    btn.classList.add('holding');
+    buzz(30);
+    timer = setTimeout(() => {
+      timer = null;
+      fired = true;
+      btn.classList.remove('holding');
+      action();
+    }, HOLD_MS);
+  });
+  const release = () => {
+    btn.classList.remove('holding');
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = null;
+    if (!fired) {
+      // 短く触っただけ：何も送らず、やり方を知らせる
+      const prev = $('status').textContent, cls = $('status').className;
+      setStatus('長く押すと電話します');
+      setTimeout(() => { if ($('status').textContent === '長く押すと電話します') setStatus(prev, cls); }, 2500);
+    }
+  };
+  btn.addEventListener('pointerup', release);
+  btn.addEventListener('pointercancel', release);
 }
 
 // ---------- 会話の記録（設定画面で見られる。原因を調べる用） ----------

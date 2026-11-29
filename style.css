@@ -69,7 +69,10 @@ html, body {
 #family button { padding: 0; line-height: 1; min-height: 0; overflow: hidden; font-size: min(11vw, 11dvh); }
 #family.n1 button { font-size: min(19vw, 11.5dvh); }
 #family.n3 button, #family.n4 button { font-size: min(11vw, 7.5dvh); }
-#family button:active, #family button.busy { background: #fff; }
+#family button.busy { background: #fff; }
+/* 長押し中：左から白く塗られていく */
+#family button { background-image: linear-gradient(#fff, #fff); background-repeat: no-repeat; background-size: 0% 100%; }
+#family button.holding { background-size: 100% 100%; transition: background-size var(--hold, 1000ms) linear; }
 #startCover {
   position: fixed; inset: 0; z-index: 10; border-radius: 0;
   font-size: clamp(48px, 14vw, 96px); line-height: 1.2;
