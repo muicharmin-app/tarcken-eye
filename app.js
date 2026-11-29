@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-19'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-20'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -1225,9 +1225,13 @@ $('sTest').addEventListener('click', async () => {
   const c = document.createElement('canvas'); c.width = 320; c.height = 120;
   const g = c.getContext('2d'); g.fillStyle = '#ffd400'; g.fillRect(0, 0, 320, 120);
   g.fillStyle = '#000'; g.font = 'bold 40px sans-serif'; g.fillText('テスト送信', 40, 75);
-  const keep = S; S = f;
   const btn = $('sTest');
   if (btn.disabled) return;
+  // テストした内容は、そのまま保存する（「保存」を押し忘れても、ボタンから送れるように）
+  S = f;
+  saveSettings(S);
+  renderFamily();
+  const keep = S;
   btn.disabled = true;
   btn.textContent = '送っています…';
   $('sInfo').textContent = '送っています…（10秒ほどかかります）';
