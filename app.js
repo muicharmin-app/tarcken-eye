@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-17'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-18'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -1207,6 +1207,7 @@ $('sSave').addEventListener('click', async () => {
 $('sTest').addEventListener('click', async () => {
   const f = readForm();
   if (!f.hook) { $('sInfo').textContent = '送り先URLが空です'; return; }
+  if (!f.token) { $('sInfo').textContent = '合言葉が空です（Apps Script に書いたものと同じ合言葉を入れてください）'; return; }
   const c = document.createElement('canvas'); c.width = 320; c.height = 120;
   const g = c.getContext('2d'); g.fillStyle = '#ffd400'; g.fillRect(0, 0, 320, 120);
   g.fillStyle = '#000'; g.font = 'bold 40px sans-serif'; g.fillText('テスト送信', 40, 75);
