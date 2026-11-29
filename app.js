@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-14'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-15'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -118,13 +118,13 @@ function out() {
   const ctx = st.ctx;
   if (!st.outNode || st.outNode.context !== ctx) {
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -30;
+    comp.threshold.value = -24;
     comp.knee.value = 12;
-    comp.ratio.value = 6;
+    comp.ratio.value = 4;
     comp.attack.value = 0.005;
     comp.release.value = 0.25;
     const master = ctx.createGain();
-    master.gain.value = 2.0;
+    master.gain.value = 1.0; // コンプレッサー自身が音を持ち上げるので、ここでは上げない（上げると音が割れる）
     comp.connect(master).connect(ctx.destination);
     st.outNode = comp;
   }
@@ -161,7 +161,7 @@ function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch {} }
 // Chrome は「画面をさわる前」はスマホの読み上げ機能で声を出させないことがある。
 // そこで、Google の読み上げAI（TTS）で声を作り、AIの返事と同じ通り道（AudioContext）で流す。
 // 作った声はスマホに保存して使い回す（2回目からは通信も料金もかからない）。
-const TTS_CACHE = 'mite-voice-v1';
+const TTS_CACHE = 'mite-voice-v2'; // v2：最後の余計な音を切るようにしたので作り直す
 let ttsModelP = null;
 async function ttsModel() {
   if (!ttsModelP) {
@@ -225,6 +225,48 @@ async function warmVoices() {
     ...family().map((p) => `${p.name}さんに写真を送って、電話をかけます。`)];
   for (const t of list) { if (st.ended) return; await ttsGet(t, 20000); }
 }
+// 声を作るAIが、言い終わったあとに付け足す余計な音を切り落とす。
+// 「言い終わるはずの時間」を過ぎてから、0.5秒以上の無音のあとに鳴る短い音は余計な音とみなす。
+function trimTail(buf, text) {
+  const ch = buf.getChannelData(0), rate = buf.sampleRate;
+  const win = Math.floor(rate * 0.02);
+  const nw = Math.floor(ch.length / win);
+  if (nw < 10) return buf;
+  const rms = new Float32Array(nw);
+  let peak = 0;
+  for (let w = 0; w < nw; w++) {
+    let sum = 0;
+    for (let i = w * win; i < (w + 1) * win; i++) sum += ch[i] * ch[i];
+    rms[w] = Math.sqrt(sum / win);
+    if (rms[w] > peak) peak = rms[w];
+  }
+  const thr = Math.max(0.01, peak * 0.06);
+  const expected = Math.max(1, text.replace(/[、。！？\s]/g, '').length / 6); // 秒（1秒に約6文字）
+  let lastVoiced = -1, gapStart = -1, cut = -1;
+  for (let w = 0; w < nw; w++) {
+    if (rms[w] > thr) {
+      if (gapStart >= 0 && (w - gapStart) * 0.02 >= 0.5 && gapStart * 0.02 >= expected * 0.7) {
+        // この無音のあとが短ければ、余計な音として切る
+        let rest = 0;
+        for (let k = w; k < nw; k++) if (rms[k] > thr) rest = k;
+        if ((rest - w) * 0.02 < 1.2) { cut = gapStart; break; }
+      }
+      lastVoiced = w; gapStart = -1;
+    } else if (gapStart < 0 && lastVoiced >= 0) {
+      gapStart = w;
+    }
+  }
+  const end = cut >= 0 ? cut : lastVoiced + 1;
+  const keep = Math.min(ch.length, Math.floor((end * 0.02 + 0.15) * rate));
+  if (keep >= ch.length - win) return buf;
+  const nb = st.ctx.createBuffer(1, keep, rate);
+  const d = nb.getChannelData(0);
+  d.set(ch.subarray(0, keep));
+  const fade = Math.min(keep, Math.floor(rate * 0.03)); // 最後をなめらかに消す
+  for (let i = 0; i < fade; i++) d[keep - 1 - i] *= i / fade;
+  if (cut >= 0) logEv('🔈', `余計な音を切った（${(ch.length / rate).toFixed(1)}→${(keep / rate).toFixed(1)}秒）「${text}」`);
+  return nb;
+}
 function playVoice(v) {
   return new Promise((resolve) => {
     try {
@@ -236,11 +278,12 @@ function playVoice(v) {
       const ch = buf.getChannelData(0);
       for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
       const src = st.ctx.createBufferSource();
-      src.buffer = buf;
+      src.buffer = trimTail(buf, v.text || '');
       src.connect(out());
       st.sayingSrc = src;
       src.onended = () => { if (st.sayingSrc === src) st.sayingSrc = null; resolve(); };
-      src.start();
+      // 少し間をあけてから流す（出だしが欠けないように）
+      src.start(st.ctx.currentTime + 0.25);
     } catch { resolve(); }
   });
 }
@@ -264,7 +307,7 @@ async function say(text) {
   const v = st.ctx && st.ctx.state === 'running' ? await ttsGet(text, 4000) : null;
   st.sayCount = (st.sayCount || 0) + 1; // 流している間だけ、マイクの音をAIに送らない
   try {
-    if (v) await playVoice(v);
+    if (v) await playVoice({ ...v, text });
     else await speakBuiltin(text);
   } finally {
     st.sayCount--;
@@ -573,7 +616,8 @@ function onServer(msg) {
       st.greeted = true;
       st.preRoll = [];
       sound.ready();
-      say('はい、見えています。どうぞ。').then(() => {
+      // 「ピポッ」と重ならないよう、少し待ってから話す
+      new Promise((r) => setTimeout(r, 500)).then(() => say('はい、見えています。どうぞ。')).then(() => {
         st.lastActivity = Date.now();
         warmVoices();
       });
