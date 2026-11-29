@@ -11,6 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
+const APP_VERSION = '11/29-6'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -863,6 +864,7 @@ function openSettings() {
   $('sDailyMin').value = S.dailyMin || '';
   $('sMonthMin').value = S.monthMin || '';
   showUsage();
+  $('sVer').textContent = `アプリの版：${APP_VERSION}`;
   $('sInfo').textContent = st.lastError ? `最後のエラー：${st.lastError}` : '';
   $('settings').hidden = false;
   fillModels();
@@ -966,5 +968,8 @@ function b64ToBytes(b64) {
   return b;
 }
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then((reg) => reg.update()).catch(() => {});
+}
 start();
