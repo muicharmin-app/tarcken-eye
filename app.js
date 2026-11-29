@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-6'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-7'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -25,7 +25,8 @@ const DEFAULT_SESSION_MIN = 15, DEFAULT_DAILY_MIN = 30, DEFAULT_MONTH_MIN = 300;
 const WAKE_LEVEL = 0.05;           // 休んでいるときに「声がした」とみなす音の大きさ
 const FRAME_MS = 1000;             // カメラ画像を送る間隔
 const FRAME_MAX = 768;             // ライブで送る画像の長い辺（ピクセル）
-const PHOTO_MAX = 2400;            // 写真で読むときの長い辺（ピクセル）
+const PHOTO_MAX = 2000;            // 写真で読むときの長い辺（ピクセル）
+const READ_TIMEOUT_MS = 25000;     // 写真で読むのを待つ上限（これを過ぎたらあきらめて伝える）
 
 const $ = (id) => document.getElementById(id);
 
@@ -560,17 +561,32 @@ async function handleTool(fc) {
   if (fc.name === 'read_closely') {
     setStatus('写真で読んでいます', 'talking');
     sound.shutter();
-    const ticker = setInterval(sound.tick, 1500);
+    clearInterval(st.ticker);
+    st.ticker = setInterval(sound.tick, 1500);
+    const ac = new AbortController();
+    st.readAbort = ac;
+    const timer = setTimeout(() => ac.abort(), READ_TIMEOUT_MS);
+    const t0 = Date.now();
+    const sec = () => Math.round((Date.now() - t0) / 1000);
+    let step = '写真を撮る';
     try {
       const photo = await takePhoto();
       st.lastPhoto = photo;
-      const result = await readPhoto(photo, (fc.args && fc.args.focus) || '');
-      reply({ result });
+      logEv('📷', `撮った（${sec()}秒・${Math.round(photo.length * 0.75 / 1024)}KB）`);
+      step = '文字を読む';
+      const { text, model } = await readPhoto(photo, (fc.args && fc.args.focus) || '', ac.signal);
+      logEv('📷', `読めた（${sec()}秒・${model}）`);
+      if (!ac.signal.aborted && !st.ended) reply({ result: text });
     } catch (e) {
-      st.lastError = '写真で読む: ' + (e && e.message);
-      reply({ error: '写真を読み取れませんでした。もう一度カメラを向けてもらってください。' });
+      const why = ac.signal.aborted ? `時間切れ（${sec()}秒）` : String((e && e.message) || e);
+      st.lastError = `写真で読む（${step}）: ${why}`;
+      logEv('📷', `失敗：${step}で ${why}`);
+      if (!st.ended) reply({ error: '写真を読み取れませんでした。もう一度カメラを向けてもらってください。' });
     } finally {
-      clearInterval(ticker);
+      clearTimeout(timer);
+      clearInterval(st.ticker);
+      st.ticker = null;
+      st.readAbort = null;
       st.lastActivity = Date.now();
       if (st.ready && !st.sources.size) setStatus('聞いています');
     }
@@ -619,7 +635,7 @@ async function takePhoto() {
   return grab($('video'), PHOTO_MAX, 0.92);
 }
 
-async function readPhoto(b64, focus) {
+async function readPhoto(b64, focus, signal) {
   const prompt = `この写真に写っている文字を、目が見えにくい人に声で伝えるために読み取ってください。日本語の普通の文章で、短く答えてください。
 順番：
 1. 何の書類・物か（一言）
@@ -632,6 +648,7 @@ async function readPhoto(b64, focus) {
   const models = S.ocrModel ? [S.ocrModel, ...OCR_MODELS] : OCR_MODELS;
   for (const m of models) {
     const r = await fetch(`${API}/models/${m}:generateContent`, {
+      signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.key },
       body: JSON.stringify({
@@ -643,9 +660,9 @@ async function readPhoto(b64, focus) {
       const j = await r.json();
       const text = ((j.candidates || [])[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
       S.ocrModel = m;
-      return text || '文字を読み取れませんでした。';
+      return { text: text || '文字を読み取れませんでした。', model: m };
     }
-    lastErr = new Error(`${m} ${r.status}`);
+    lastErr = new Error(`${m} ${r.status} ${(await r.text().catch(() => '')).slice(0, 150)}`);
     if (r.status !== 404 && r.status !== 400) break;
   }
   throw lastErr;
@@ -782,6 +799,10 @@ const END_TEXT = {
   month: ['今月の分は<br>おわりです', '下のボタンで<br>電話はできます', '今月使える時間が終わりました。家族のボタンで電話はできます。'],
 };
 function stopAll(reason = 'user') {
+  // 写真で読んでいる途中なら、それも止める
+  clearInterval(st.ticker);
+  st.ticker = null;
+  if (st.readAbort) { try { st.readAbort.abort(); } catch {} }
   st.ended = true;
   st.endReason = reason;
   st.wantOpen = false;
