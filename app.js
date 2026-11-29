@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-24'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-25'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -1347,26 +1347,30 @@ $('sTest').addEventListener('click', async () => {
 // 指が少しずれても数え続ける。押している間は残り秒数を出す。
 let longPressed = false;
 for (const el of [$('status'), $('endCover')]) {
-  let timer = null, shown = '', cls = '';
+  let timer = null, shown = '', cls = '', subShown = '';
   el.style.touchAction = 'none';
   el.addEventListener('contextmenu', (e) => e.preventDefault());
   const cancel = () => {
     if (!timer) return;
     clearInterval(timer); timer = null;
     if (el.id === 'status' && !longPressed) { $('status').textContent = shown; $('status').className = cls; }
+    if (el.id === 'endCover' && !longPressed) $('endSub').innerHTML = subShown;
   };
   el.addEventListener('pointerdown', (e) => {
     longPressed = false;
-    shown = $('status').textContent; cls = $('status').className;
+    shown = $('status').textContent; cls = $('status').className; subShown = $('endSub').innerHTML;
     try { el.setPointerCapture(e.pointerId); } catch {}
     let left = 3;
     const tick = () => {
       if (left <= 0) {
         clearInterval(timer); timer = null;
-        longPressed = true; buzz(300); openSettings();
+        longPressed = true; buzz(300);
+        if (el.id === 'endCover') $('endSub').innerHTML = subShown;
+        openSettings();
         return;
       }
       if (el.id === 'status') setStatus(`設定まで ${left}`);
+      else $('endSub').textContent = `設定まで ${left}`;
       left--;
     };
     tick();
