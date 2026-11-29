@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-12'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-13'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -99,6 +99,11 @@ function logEv(kind, text = '') {
   clearTimeout(logEv.timer);
   logEv.timer = setTimeout(() => { try { localStorage.setItem(LOG_KEY, JSON.stringify(logs)); } catch {} }, 1000);
 }
+function logText() {
+  const fmt = (t) => new Date(t).toLocaleTimeString('ja-JP');
+  return [`版 ${APP_VERSION} / 会話AI ${st.model || '-'} / 最後のエラー ${st.lastError || 'なし'}`,
+    ...logs.map((l) => `${fmt(l.t)} ${l.k} ${l.x}`)].join('\n');
+}
 function renderLog() {
   const fmt = (t) => new Date(t).toLocaleTimeString('ja-JP');
   const name = { '👂': '👂聞こえた', '🔊': '🔊AI', '⛔': '⛔止まった', '✅': '✅話し終わり', '📷': '📷写真で読む', '📞': '📞電話', '💤': '💤', '🔌': '🔌' };
@@ -142,30 +147,10 @@ function tone(freqs, dur = 0.12, gap = 0.04, vol = 0.35) {
     t += dur + gap;
   }
 }
-// カメラのシャッター音「カシャッ」（雑音を短く2回：「カ」と「シャッ」）
-function shutterSound() {
-  const ctx = st.ctx;
-  if (!ctx) return;
-  const burst = (at, dur, vol, freq) => {
-    const n = Math.floor(ctx.sampleRate * dur);
-    const buf = ctx.createBuffer(1, n, ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const f = ctx.createBiquadFilter();
-    f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 0.8;
-    const g = ctx.createGain(); g.gain.value = vol;
-    src.connect(f).connect(g).connect(out());
-    src.start(ctx.currentTime + at);
-  };
-  burst(0, 0.035, 1.0, 2500);    // カ
-  burst(0.07, 0.14, 0.8, 4500);  // シャッ
-}
 const sound = {
   ready: () => { tone([660, 880]); buzz(80); },
   sleep: () => { tone([660, 440], 0.18); buzz([60, 80, 60]); },
-  shutter: () => { shutterSound(); buzz(150); },
+  shutter: () => { tone([1320, 1760], 0.09, 0.02, 0.4); buzz(150); }, // 「ピロン」
   tick: () => tone([520], 0.06, 0, 0.2),
   press: () => { tone([880, 1100, 1320], 0.1); buzz([200, 100, 200]); },
   error: () => { tone([300, 220], 0.25); buzz([400, 150, 400]); },
@@ -274,10 +259,11 @@ function speakBuiltin(text) {
 }
 // お知らせを話す。話している間はマイクの音をAIに送らない（AIがお知らせに反応しないように）
 async function say(text) {
-  st.sayCount = (st.sayCount || 0) + 1;
+  try { if (st.sayingSrc) st.sayingSrc.stop(); } catch {}
+  // 声を作る（または保存した声を出す）。作っている間はマイクを止めない
+  const v = st.ctx && st.ctx.state === 'running' ? await ttsGet(text, 4000) : null;
+  st.sayCount = (st.sayCount || 0) + 1; // 流している間だけ、マイクの音をAIに送らない
   try {
-    try { if (st.sayingSrc) st.sayingSrc.stop(); } catch {}
-    const v = st.ctx && st.ctx.state === 'running' ? await ttsGet(text) : null;
     if (v) await playVoice(v);
     else await speakBuiltin(text);
   } finally {
@@ -508,6 +494,7 @@ async function connect() {
   st.ws = ws;
   st.ready = false;
 
+  logEv('🔌', `接続：${st.model}`);
   ws.onopen = () => {
     const setup = {
       model: st.model,
@@ -719,7 +706,7 @@ async function handleTool(fc) {
       logEv('📷', `撮った（${sec()}秒・${Math.round(photo.length * 0.75 / 1024)}KB）`);
       step = '文字を読む';
       const { text, model } = await readPhoto(photo, (fc.args && fc.args.focus) || '', ac.signal);
-      logEv('📷', `読めた（${sec()}秒・${model}）`);
+      logEv('📷', `読めた（${sec()}秒・${model}）：${text.replace(/\s+/g, ' ').slice(0, 80)}`);
       if (!ac.signal.aborted && !st.ended) reply({ result: text });
     } catch (e) {
       const why = ac.signal.aborted ? `時間切れ（${sec()}秒）` : String((e && e.message) || e);
@@ -1089,6 +1076,15 @@ function readForm() {
   };
 }
 $('sKey').addEventListener('change', fillModels);
+$('sCopy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(logText());
+    $('sCopy').textContent = 'コピーしました';
+  } catch {
+    $('sCopy').textContent = 'コピーできませんでした';
+  }
+  setTimeout(() => { $('sCopy').textContent = '記録をコピー'; }, 2500);
+});
 $('sSave').addEventListener('click', async () => {
   S = readForm();
   saveSettings(S);
