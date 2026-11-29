@@ -1,7 +1,7 @@
 // ホーム画面から開くときに速く起動するための仕組み（Service Worker）。
 // いつもは最新版をネットから取り、つながらないときだけ保存した版を使う。
-const CACHE = 'mite-v32';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'mic-worklet.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'mite-v33';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'mic-worklet.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
 });
