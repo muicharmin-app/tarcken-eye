@@ -101,3 +101,5 @@ html, body {
 #settings summary { font-weight: 700; padding: 8px 0; }
 #sLog { white-space: pre-wrap; font-size: 15px; line-height: 1.5; background: #000; border: 1px solid #444; border-radius: 8px; padding: 10px; max-height: 60vh; overflow-y: auto; user-select: text; }
 [hidden] { display: none !important; }
+#sInfo { white-space: pre-line; }
+#settings .row button:disabled { opacity: .6; }

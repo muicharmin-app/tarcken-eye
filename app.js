@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-18'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-19'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -954,13 +954,27 @@ async function askFamily(person, btn) {
   if (btn) btn.classList.remove('busy');
 }
 
+// Apps Script に送り、返事を返す：'ok'（届いた）/'ng'（合言葉が違う）/'no address' など。
+// 返事が読めないときは null（そのときは返事を読まない送り方でもう一度送る）。
 async function sendToHook(data) {
-  // Apps Script には「簡単な送り方」(no-cors) で送る。届いたかどうかの返事は読めない。
   const body = JSON.stringify({ token: S.token || '', time: new Date().toISOString(), ...data });
-  await Promise.race([
-    fetch(S.hook, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body }),
-    new Promise((r) => setTimeout(r, 10000)),
-  ]);
+  const timeout = (ms) => new Promise((r) => setTimeout(() => r('timeout'), ms));
+  try {
+    const res = await Promise.race([
+      fetch(S.hook, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body })
+        .then((r) => r.text()).then((t) => t.trim()),
+      timeout(15000),
+    ]);
+    logEv('📞', `送信結果：${res}`);
+    return res;
+  } catch {
+    await Promise.race([
+      fetch(S.hook, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body }),
+      timeout(10000),
+    ]);
+    logEv('📞', '送信結果：返事は読めず');
+    return null;
+  }
 }
 
 // ---------- 使った時間の記録と、使いすぎ防止 ----------
@@ -1212,13 +1226,37 @@ $('sTest').addEventListener('click', async () => {
   const g = c.getContext('2d'); g.fillStyle = '#ffd400'; g.fillRect(0, 0, 320, 120);
   g.fillStyle = '#000'; g.font = 'bold 40px sans-serif'; g.fillText('テスト送信', 40, 75);
   const keep = S; S = f;
+  const btn = $('sTest');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '送っています…';
+  $('sInfo').textContent = '送っています…（10秒ほどかかります）';
+  buzz(80);
+  if (!st.ctx) st.ctx = new AudioContext();
+  try { await st.ctx.resume(); } catch {}
+  tone([880]);
+  const MSG = {
+    ok: '届きました',
+    ng: '合言葉が違います（Apps Script の TOKEN と同じにしてください）',
+    'no address': 'メールアドレスが未設定です（Apps Script の EMAILS を確認）',
+    error: '受け口でエラーが起きました（Apps Script の「実行数」を確認）',
+    timeout: '返事がありません（URL を確認）',
+  };
+  const lines = [];
+  let allOk = true;
   try {
     const fam = (f.family || []).filter((p) => p.name);
     for (const p of fam.length ? fam : [{ name: '' }]) {
-      await sendToHook({ to: p.name, image: c.toDataURL('image/jpeg').split(',')[1], answer: 'これはテストです。', question: '', test: true });
+      const res = await sendToHook({ to: p.name, image: c.toDataURL('image/jpeg').split(',')[1], answer: 'これはテストです。', question: '', test: true });
+      if (res !== 'ok') allOk = false;
+      lines.push(`${p.name || '（名前なし）'}：${res === null ? '送りました（届いたかはメールで確認）' : (MSG[res] || `返事「${res.slice(0, 60)}」`)}`);
     }
-    $('sInfo').textContent = `${fam.length || 1}件送りました。メールが届いたか確かめてください（届かないときは Apps Script の設定と合言葉を確認）。`;
   } finally { S = keep; }
+  $('sInfo').textContent = lines.join('\n') + (allOk ? '\nメールも確かめてください。' : '');
+  if (allOk) { sound.ready(); buzz(150); } else { sound.error(); }
+  btn.textContent = allOk ? '送りました ✓' : 'もう一度テスト';
+  btn.disabled = false;
+  setTimeout(() => { btn.textContent = '送り先をテスト'; }, 5000);
 });
 
 // 画面上の文字を3秒長押しで設定を開く
