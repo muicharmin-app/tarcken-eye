@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-34'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '11/29-35'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -557,22 +557,11 @@ async function pickModel() {
 }
 
 // ---------- Live API への接続 ----------
-function nowText() {
-  const d = new Date();
-  const w = '日月火水木金土'[d.getDay()];
-  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${w}曜日）${d.getHours()}時${d.getMinutes()}分`;
-}
 function systemPrompt() {
   const you = userName();
   const names = family().map((p) => p.name);
   const list = names.length ? names.map((n) => `「${n}」（読み方：${toKatakana(n)}）`).join('') : '（まだ登録なし）';
   return `あなたは、目が見えにくい${you}（弱視の年配の男性）の「目」の役目をするアシスタントです。カメラの映像を見て、日本語の声で答えます。
-
-【いま】
-- いまは ${nowText()}。
-- ${you}の住んでいる所：${(S.place || '').trim() || '（未設定）'}。
-- 天気、ニュース、お店の営業時間など、いまの情報を聞かれたら、Google 検索で調べてから答える。場所の指定がなければ、住んでいる所のこととして調べる。
-- 調べても分からないことは、分からないと言う。推測で答えない。
 
 【話し方】
 - ゆっくり、はっきり、やさしい普通の丁寧語で。一度に話すのは2〜3文まで。
@@ -676,8 +665,7 @@ async function connect() {
         },
       },
       systemInstruction: { parts: [{ text: systemPrompt() }] },
-      // Google 検索（天気・ニュースなど、いまの情報用）。使えないAIなら外す
-      tools: st.noSearch ? TOOLS : [...TOOLS, { googleSearch: {} }],
+      tools: TOOLS,
       inputAudioTranscription: {},
       outputAudioTranscription: {},
       contextWindowCompression: { slidingWindow: {} },
@@ -694,11 +682,6 @@ async function connect() {
   ws.onerror = () => {};
   ws.onclose = (ev) => {
     if (ws !== st.ws) return;
-    // 準備（setup）の段階で断られたら、Google 検索が原因かもしれないので、次は外して試す
-    if (!ws.setupOk && !st.noSearch && ev.code !== 1000) {
-      st.noSearch = true;
-      logEv('🔌', `Google検索なしでつなぎ直す（${ev.code} ${ev.reason || ''}）`);
-    }
     st.ready = false;
     stopFrames();
     if (ev.code !== 1000) st.lastError = `切断 ${ev.code}: ${ev.reason || ''}`;
@@ -730,7 +713,6 @@ function send(obj) {
 
 function onServer(msg) {
   if (msg.setupComplete) {
-    if (st.ws) st.ws.setupOk = true;
     st.ready = true;
     st.retries = 0;
     st.lastActivity = Date.now();
@@ -1340,7 +1322,6 @@ function openSettings() {
     $('sFamPhone' + i).value = p.phone || '';
   }
   $('sName').value = S.name || '';
-  $('sPlace').value = S.place || '';
   $('sCalm').checked = !!S.calmMode;
   renderLog();
   $('sSessionMin').value = S.sessionMin || '';
@@ -1411,7 +1392,6 @@ function readForm() {
       phone: $('sFamPhone' + i).value.trim(),
     })),
     name: $('sName').value.trim(),
-    place: $('sPlace').value.trim(),
     model: $('sModel').value,
     calmMode: $('sCalm').checked,
     sessionMin: parseInt($('sSessionMin').value, 10) || '',
