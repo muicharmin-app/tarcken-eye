@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '12/01-2'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '12/01-3'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -584,8 +584,9 @@ function systemPrompt() {
 【安全と家族】
 - 家族：${list}。${you}の子どもたち。
 - 段差、車、火、刃物、薬の飲み間違いなど危ないことに気づいたら、いちばん先に伝える。
-- 薬・お金・契約など大事な判断が要るときは「念のため家族にも聞いてみましょうか」と勧める。
-- ${you}が「（家族の名前）に聞きたい」「（名前）に電話して」などと言ったら、その名前で call_family を呼ぶ。名前が分からなければ、だれにかけるか一言で聞く。
+${familyCallOn() ? `- 薬・お金・契約など大事な判断が要るときは「念のため家族にも聞いてみましょうか」と勧める。
+- ${you}が「（家族の名前）に聞きたい」「（名前）に電話して」などと言ったら、その名前で call_family を呼ぶ。名前が分からなければ、だれにかけるか一言で聞く。` : `- 薬・お金・契約など大事な判断が要るときは「念のため家族にも確かめてください」と勧める。
+- このアプリから家族に電話をかけることはできない。電話してほしいと言われたら「電話は、いつもの電話でかけてください」と短く答える。`}
 
 【アプリからの合図】
 - 「（読み上げ）」で始まる文が届いたら、それはアプリからの合図。「」の中の文だけを、一字一句そのまま声に出す。
@@ -596,6 +597,12 @@ function systemPrompt() {
 - ${you}が「おわり」「もういい」「おしまい」「とめて」など、使うのをやめたいと言ったら、「はい、終わります」とだけ言って end_session を呼ぶ。`;
 }
 
+// 家族に写真を送って電話する機能は、設定で家族のボタンを出しているときだけ使う
+const familyCallOn = () => !!S.showFamily && family().length > 0;
+function tools() {
+  const decl = TOOLS[0].functionDeclarations.filter((f) => f.name !== 'call_family' || familyCallOn());
+  return [{ functionDeclarations: decl }];
+}
 const TOOLS = [{
   functionDeclarations: [
     {
@@ -668,7 +675,7 @@ async function connect() {
         },
       },
       systemInstruction: { parts: [{ text: systemPrompt() }] },
-      tools: TOOLS,
+      tools: tools(),
       inputAudioTranscription: {},
       outputAudioTranscription: {},
       contextWindowCompression: { slidingWindow: {} },
@@ -883,6 +890,8 @@ async function handleTool(fc) {
     const t0 = Date.now();
     const waitEnd = () => (st.sources.size && Date.now() - t0 < 5000) ? setTimeout(waitEnd, 200) : stopAll('user', { quiet: true });
     setTimeout(waitEnd, 600);
+  } else if (fc.name === 'call_family' && !familyCallOn()) {
+    reply({ error: 'このアプリからは電話をかけられません。いつもの電話でかけてもらってください。' });
   } else if (fc.name === 'call_family') {
     const fam = family();
     const want = ((fc.args && fc.args.name) || '').replace(/\s|さん|ちゃん|くん/g, '');
