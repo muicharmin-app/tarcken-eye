@@ -109,3 +109,6 @@ html, body {
 [hidden] { display: none !important; }
 #sInfo { white-space: pre-line; }
 #settings .row button:disabled { opacity: .6; }
+
+/* 家族と映像通話中は、家族ボタンを隠してカメラを広く */
+body.incall #family { display: none; }

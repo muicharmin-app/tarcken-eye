@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '11/29-35'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '12/01-1'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -91,7 +91,7 @@ function holdToPress(btn, action) {
   btn.style.touchAction = 'none';
   btn.addEventListener('contextmenu', (e) => e.preventDefault());
   btn.addEventListener('pointerdown', (e) => {
-    if (st.busySon) return;
+    if (st.busySon || st.inCall) return; // 映像通話中は使わない
     fired = false;
     try { btn.setPointerCapture(e.pointerId); } catch {}
     btn.style.setProperty('--hold', `${HOLD_MS}ms`);
@@ -429,6 +429,7 @@ async function start() {
   }
   keepScreenOn();
   watchCamera();
+  watchForFamily();
   st.wantOpen = true;
   connect();
   if (!st.idleTimer) st.idleTimer = setInterval(checkIdle, 5000);
@@ -624,6 +625,7 @@ const TOOLS = [{
 async function connect() {
   clearTimeout(st.retryTimer);
   if (!st.wantOpen || st.sleeping || st.hiddenPaused) return;
+  if (st.inCall) return; // 家族と映像通話中はAIにつながない
   if (st.ws && st.ws.readyState <= 1) return;
   if (!navigator.onLine) { scheduleRetry(); return; }
 
@@ -920,8 +922,145 @@ function maybePrecapture(text) {
   st.precapture = { at: Date.now(), promise: capture().catch(() => null) };
 }
 
+// ---------- 家族との映像通話 ----------
+// 家族が「見る用のページ」で待っていたら、自動でつなぐ（お父さんの操作はいらない）。
+// 映像と声はスマホ同士で直接。つなぐ情報だけ受け口（Apps Script）で交換する。
+function viewLink(f = S, name = '') {
+  if (!f.hook || !f.token) return '';
+  const p = new URLSearchParams({ h: f.hook, t: f.token });
+  if (name) p.set('n', name);
+  if (f.turnUrls) { p.set('tu', f.turnUrls); p.set('tn', f.turnUser || ''); p.set('tp', f.turnPass || ''); }
+  return new URL('view.html', location.href).href.split('#')[0] + '#' + p.toString();
+}
+function watchForFamily() {
+  if (st.familyWatch) return;
+  st.familyWatch = setInterval(async () => {
+    if (!S.hook || !S.token || st.inCall || st.ended || st.stopping || document.hidden || !st.stream) return;
+    if (st.familyChecking) return;
+    st.familyChecking = true;
+    try {
+      const r = await Call.sig(S.hook, S.token, 'poll');
+      if (r.waitAge >= 0 && r.waitAge < 15000 && !st.inCall && !st.ended) startCall(r.name || '家族');
+    } catch {} finally { st.familyChecking = false; }
+  }, 4000);
+}
+async function startCall(name) {
+  st.inCall = true;
+  document.body.classList.add('incall'); // 通話中は家族ボタンを隠す
+  st.callName = name;
+  logEv('📞', `${name}さんが待っている → 映像通話`);
+  // AIはお休み
+  st.ready = false;
+  stopFrames();
+  stopPlayback();
+  if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'call'); }
+  st.sleeping = false;
+  setStatus(`${name}と つないでいます`, 'talking');
+  tone([660, 880, 660], 0.12);
+  try {
+    if (!st.stream || st.stream.getTracks().some((t) => t.readyState !== 'live')) await startMedia(true);
+    const pc = new RTCPeerConnection({ iceServers: Call.iceServers(S) });
+    st.pc = pc;
+    st.stream.getTracks().forEach((t) => pc.addTrack(t, st.stream));
+    const dc = pc.createDataChannel('ctl');
+    st.dc = dc;
+    dc.onmessage = (ev) => onCallCmd(ev.data);
+    pc.ontrack = (ev) => playRemote(ev.streams[0]);
+    pc.onconnectionstatechange = () => {
+      const s = pc.connectionState;
+      if (pc !== st.pc) return;
+      if (s === 'connected') {
+        st.callConnected = true;
+        setStatus(`${name}と 話しています`, 'talking');
+        sound.ready();
+        buzz([100, 60, 100]);
+        logEv('📞', 'つながった');
+      } else if (s === 'failed' || s === 'closed') {
+        endCall(s === 'failed' ? 'つながらなかった' : '切れた');
+      } else if (s === 'disconnected') {
+        setTimeout(() => { if (st.pc === pc && pc.connectionState === 'disconnected') endCall('切れた'); }, 8000);
+      }
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    await Call.waitIce(pc);
+    await Call.sig(S.hook, S.token, 'offer', { sdp: JSON.stringify(pc.localDescription) });
+    // 家族の返事（answer）を待つ（最大40秒）
+    const t0 = Date.now();
+    while (st.pc === pc && Date.now() - t0 < 40000) {
+      const r = await Call.sig(S.hook, S.token, 'getAnswer');
+      if (r.answer) { await pc.setRemoteDescription(JSON.parse(r.answer)); break; }
+      await new Promise((res) => setTimeout(res, 1500));
+    }
+    if (st.pc === pc && !pc.remoteDescription) endCall('返事がなかった');
+  } catch (e) {
+    st.lastError = '映像通話: ' + (e.message || e);
+    endCall('うまくいかなかった');
+  }
+}
+function playRemote(stream) {
+  // 家族の声を流す（音量そろえ係を通す。Chrome では audio 要素にもつないでおかないと流れないことがある）
+  const a = $('remoteAudio');
+  if (a.srcObject !== stream) { a.srcObject = stream; a.muted = true; a.play().catch(() => {}); }
+  try {
+    if (st.remoteSrc) st.remoteSrc.disconnect();
+    st.remoteSrc = st.ctx.createMediaStreamSource(stream);
+    st.remoteSrc.connect(out());
+  } catch { a.muted = false; }
+}
+async function onCallCmd(data) {
+  let m;
+  try { m = JSON.parse(data); } catch { return; }
+  const dc = st.dc;
+  if (m.t === 'photo') {
+    try {
+      const photo = await takePhoto(2400); // 書類も読めるよう、大きめに撮る
+      sound.shutter();
+      setStatus('写真を 送りました', 'talking');
+      setTimeout(() => { if (st.inCall) setStatus(`${st.callName}と 話しています`, 'talking'); }, 2500);
+      if (dc && dc.readyState === 'open') Call.sendBig(dc, 'photo', photo);
+    } catch {
+      if (dc && dc.readyState === 'open') dc.send(JSON.stringify({ t: 'photo-fail' }));
+    }
+  } else if (m.t === 'torch') {
+    const track = st.stream && st.stream.getVideoTracks()[0];
+    let ok = false;
+    try {
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (caps.torch) { await track.applyConstraints({ advanced: [{ torch: !!m.on }] }); ok = true; }
+    } catch {}
+    if (dc && dc.readyState === 'open') dc.send(JSON.stringify({ t: 'torch', on: ok && !!m.on, supported: ok }));
+  } else if (m.t === 'bye') {
+    endCall('家族が切った');
+  }
+}
+function endCall(why, opts = {}) {
+  if (!st.inCall) return;
+  logEv('📞', `映像通話おわり：${why}`);
+  const pc = st.pc;
+  try { if (st.dc && st.dc.readyState === 'open') st.dc.send(JSON.stringify({ t: 'bye' })); } catch {}
+  st.pc = null; st.dc = null;
+  try { pc && pc.close(); } catch {}
+  try { if (st.remoteSrc) st.remoteSrc.disconnect(); } catch {}
+  st.remoteSrc = null;
+  $('remoteAudio').srcObject = null;
+  // ライトを消しておく
+  try { const t = st.stream && st.stream.getVideoTracks()[0]; if (t) t.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {}); } catch {}
+  if (S.hook && S.token) Call.sig(S.hook, S.token, 'hangup').catch(() => {});
+  const wasConnected = st.callConnected;
+  st.inCall = false;
+  document.body.classList.remove('incall');
+  st.callConnected = false;
+  sound.sleep();
+  if (opts.resume === false || st.ended) return;
+  setStatus(wasConnected ? '通話が おわりました' : 'つながりませんでした');
+  // AIの会話に戻る
+  st.lastActivity = Date.now();
+  st.greeted = true; // 「どうぞ」は言い直さない
+  setTimeout(() => { if (!st.inCall && !st.ended) connect(); }, 1500);
+}
+
 // 高画質の写真を撮る（だめなら、いまの映像をそのまま使う）
-async function takePhoto() {
+async function takePhoto(max = PHOTO_MAX) {
   const track = st.stream && st.stream.getVideoTracks()[0];
   if (track && 'ImageCapture' in window) {
     try {
@@ -931,14 +1070,14 @@ async function takePhoto() {
       ]);
       const bmp = await createImageBitmap(blob);
       const w = bmp.width, h = bmp.height;
-      const k = Math.min(1, PHOTO_MAX / Math.max(w, h));
+      const k = Math.min(1, max / Math.max(w, h));
       frameCanvas.width = Math.round(w * k);
       frameCanvas.height = Math.round(h * k);
       frameCanvas.getContext('2d').drawImage(bmp, 0, 0, frameCanvas.width, frameCanvas.height);
       return frameCanvas.toDataURL('image/jpeg', 0.85).split(',')[1];
     } catch {}
   }
-  return grab($('video'), PHOTO_MAX, 0.85);
+  return grab($('video'), max, 0.85);
 }
 
 async function readPhoto(b64, focus, signal) {
@@ -1032,7 +1171,7 @@ async function askFamily(person, btn) {
       try { photo = await takePhoto(); } catch {}
       const answer = [...st.answers.map((a) => a.text), st.answer].filter(Boolean).slice(-3).join('\n');
       const question = st.questions.map((q) => q.text).slice(-3).join('\n');
-      await sendToHook({ to: who, image: photo, answer, question });
+      await sendToHook({ to: who, image: photo, answer, question, viewLink: viewLink(S, who) });
     }
   } catch (e) {
     st.lastError = '写真の送信: ' + (e && e.message);
@@ -1104,6 +1243,7 @@ function overLimit() {
 // 5秒ごとに見回る
 function checkIdle() {
   if (st.ended) return;
+  if (st.inCall) return; // 映像通話中は、AIの使用時間に数えず、休みもしない
   if (st.ready) {
     addUsage(5000);
     st.sessionMs += 5000;
@@ -1222,6 +1362,7 @@ function unlockToday() {
 }
 function stopAll(reason = 'user', opts = {}) {
   if (st.stopping) return;
+  if (st.inCall) endCall('おわる', { resume: false });
   st.stopping = true;
   // 写真で読んでいる途中なら、それも止める
   clearInterval(st.ticker);
@@ -1315,6 +1456,9 @@ function openSettings() {
   stopPlayback();
   $('sKey').value = S.key || '';
   $('sHook').value = S.hook || '';
+  $('sTurnUrls').value = S.turnUrls || '';
+  $('sTurnUser').value = S.turnUser || '';
+  $('sTurnPass').value = S.turnPass || '';
   $('sToken').value = S.token || '';
   for (let i = 0; i < 4; i++) {
     const p = (S.family || [])[i] || {};
@@ -1349,6 +1493,13 @@ async function fillModels() {
     $('sInfo').textContent = 'APIキーを確かめられませんでした：' + (e.message || e);
   } finally { S.key = keep; }
 }
+$('sViewCopy').addEventListener('click', async () => {
+  const link = viewLink(readForm());
+  if (!link) { $('sViewCopy').textContent = '送り先URLと合言葉を先に入れて'; return; }
+  try { await navigator.clipboard.writeText(link); $('sViewCopy').textContent = 'コピーしました'; }
+  catch { $('sViewCopy').textContent = 'コピーできませんでした'; }
+  setTimeout(() => { $('sViewCopy').textContent = '見る用のリンクをコピー'; }, 2500);
+});
 function unlockLink(f = S, month = false) {
   return f.hook && f.token ? `${f.hook}?action=unlock&token=${encodeURIComponent(f.token)}${month ? '&scope=month' : ''}` : '';
 }
@@ -1386,6 +1537,9 @@ function readForm() {
     ...S,
     key: $('sKey').value.trim(),
     hook: $('sHook').value.trim(),
+    turnUrls: $('sTurnUrls').value.trim(),
+    turnUser: $('sTurnUser').value.trim(),
+    turnPass: $('sTurnPass').value.trim(),
     token: $('sToken').value.trim(),
     family: [0, 1, 2, 3].map((i) => ({
       name: $('sFamName' + i).value.trim(),

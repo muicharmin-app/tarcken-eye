@@ -74,6 +74,21 @@
       <div class="row"><button id="sUnlockCopy" type="button">遠隔解除リンク（今日）をコピー</button></div>
       <div class="row" style="margin-top:8px"><button id="sUnlockMonthCopy" type="button">遠隔解除リンク（今月）をコピー</button></div>
     </fieldset>
+    <fieldset>
+      <legend>映像通話（家族がお父さんのカメラを見る）</legend>
+      <p class="note">家族が「見る用のページ」で待っていて、お父さんがこのアプリを開くと、自動でつながります。見る用のリンクは家族のスマホに保存してください（合言葉が入っているので、人には教えない）。</p>
+      <div class="row"><button id="sViewCopy" type="button">見る用のリンクをコピー</button></div>
+      <p class="note">モバイル回線でつながらないときは、中継サーバー（TURN）を入れてください。空欄なら使いません。</p>
+      <label>中継サーバーのURL（複数あればスペース区切り）
+        <input id="sTurnUrls" type="text" autocomplete="off" spellcheck="false" placeholder="turn:..., turns:...">
+      </label>
+      <label>中継サーバーのユーザー名
+        <input id="sTurnUser" type="text" autocomplete="off" spellcheck="false">
+      </label>
+      <label>中継サーバーのパスワード
+        <input id="sTurnPass" type="password" autocomplete="off" spellcheck="false">
+      </label>
+    </fieldset>
     <label>会話するAI（ふつうは「自動」のまま）
       <select id="sModel"><option value="">自動で選ぶ</option></select>
     </label>
@@ -92,6 +107,8 @@
     <p class="note">この設定画面は、画面のいちばん上の文字（「聞いています」など）を3秒長押しすると開きます。</p>
   </section>
 
+  <audio id="remoteAudio" autoplay playsinline hidden></audio>
+  <script src="call.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

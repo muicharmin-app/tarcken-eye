@@ -9,6 +9,10 @@
  *   お父さんのスマホが30秒ほどで気づいて、また使えるようになります。
  *   &scope=month も付けると、今月の分も解除します。
  *
+ * 三つ目の役目：映像通話の「仲立ち」。
+ *   家族の「見る用のページ」とお父さんのアプリが、ここを通して接続情報を交換します。
+ *   映像や声そのものはここを通りません（スマホ同士で直接やりとりします）。
+ *
  * ★ 下の「設定」の部分だけ書きかえてください。
  *   ここに書くメールアドレスや合言葉は、あなたの Google アカウントの中だけにあり、
  *   GitHub（公開されるリポジトリ）には入りません。
@@ -31,6 +35,7 @@ function doPost(e) {
   try {
     const data = JSON.parse(e.postData.contents);
     if (!TOKEN || data.token !== TOKEN) return text_('ng');
+    if (data.action === 'sig') return sig_(data);
 
     const to = EMAILS[data.to] || Object.values(EMAILS).find(Boolean);
     if (!to) return text_('no address');
@@ -52,6 +57,11 @@ function doPost(e) {
       '',
       '■ 写真',
       blob ? 'このメールに添付しています。' : '（写真なし：カメラが止まっていました）',
+      '',
+      '■ 映像で見る',
+      data.viewLink
+        ? '電話で話して映像が見たくなったら、このリンクを開いてから電話を切ってください。お父さんのアプリが自動でつながります。\n' + data.viewLink
+        : '（未設定）',
     ].join('\n');
 
     const opts = { name: 'みてちょう' };
@@ -93,6 +103,43 @@ function doGet(e) {
     unlockDay: props.getProperty('unlockDay') || '', unlockAt: Number(props.getProperty('unlockAt') || 0),
     unlockMonth: props.getProperty('unlockMonth') || '', unlockMonthAt: Number(props.getProperty('unlockMonthAt') || 0),
   };
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// ---------- 映像通話の仲立ち ----------
+// 家族のページ（見る側）とお父さんのアプリ（写す側）が、接続情報（offer / answer）を交換する。
+// 情報は数分で自動的に消える一時置き場（CacheService）に置く。
+function sig_(d) {
+  const c = CacheService.getScriptCache();
+  const now = Date.now();
+  const out = {};
+  switch (d.op) {
+    case 'wait': // 見る側：「待っています」を知らせ、お父さんからの offer があれば受け取る
+      if (d.fresh) c.removeAll(['offer', 'answer']);
+      c.putAll({ waitAt: String(now), waitName: String(d.name || '') }, 60);
+      out.offer = c.get('offer');
+      break;
+    case 'stopWait':
+      c.removeAll(['waitAt', 'waitName']);
+      break;
+    case 'poll': // 写す側：家族が待っているか
+      out.waitAge = c.get('waitAt') ? now - Number(c.get('waitAt')) : -1;
+      out.name = c.get('waitName') || '';
+      break;
+    case 'offer':
+      c.remove('answer');
+      c.put('offer', String(d.sdp || ''), 300);
+      break;
+    case 'answer':
+      c.put('answer', String(d.sdp || ''), 300);
+      break;
+    case 'getAnswer':
+      out.answer = c.get('answer');
+      break;
+    case 'hangup':
+      c.removeAll(['offer', 'answer', 'waitAt', 'waitName']);
+      break;
+  }
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
