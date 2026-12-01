@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '12/01-1'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '12/01-2'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -69,7 +69,8 @@ function renderFamily() {
   nav.textContent = '';
   const fam = family();
   nav.className = 'n' + fam.length;
-  nav.hidden = !fam.length;
+  // 家族ボタンは、設定で「表示する」にしたときだけ出す（初期は出さない。声で頼むことはできる）
+  nav.hidden = !fam.length || !S.showFamily;
   for (const person of fam) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -1467,6 +1468,7 @@ function openSettings() {
   }
   $('sName').value = S.name || '';
   $('sCalm').checked = !!S.calmMode;
+  $('sShowFamily').checked = !!S.showFamily;
   renderLog();
   $('sSessionMin').value = S.sessionMin || '';
   $('sDailyMin').value = S.dailyMin || '';
@@ -1548,6 +1550,7 @@ function readForm() {
     name: $('sName').value.trim(),
     model: $('sModel').value,
     calmMode: $('sCalm').checked,
+    showFamily: $('sShowFamily').checked,
     sessionMin: parseInt($('sSessionMin').value, 10) || '',
     dailyMin: parseInt($('sDailyMin').value, 10) || '',
     monthMin: parseInt($('sMonthMin').value, 10) || '',
