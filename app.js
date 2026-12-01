@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '12/01-4'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '12/01-5'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -69,8 +69,8 @@ function renderFamily() {
   nav.textContent = '';
   const fam = family();
   nav.className = 'n' + fam.length;
-  // 家族ボタンは、設定で「表示する」にしたときだけ出す（初期は出さない。声で頼むことはできる）
-  nav.hidden = !fam.length || !S.showFamily;
+  // 家族ボタンは、設定の「家族に電話する機能を使う」がオンのときに出す（初期はオン）
+  nav.hidden = !fam.length || (S.showFamily === false);
   for (const person of fam) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -598,7 +598,7 @@ ${familyCallOn() ? `- 薬・お金・契約など大事な判断が要るとき�
 }
 
 // 家族に写真を送って電話する機能は、設定で家族のボタンを出しているときだけ使う
-const familyCallOn = () => !!S.showFamily && family().length > 0;
+const familyCallOn = () => (S.showFamily !== false) && family().length > 0;
 function tools() {
   const decl = TOOLS[0].functionDeclarations.filter((f) => f.name !== 'call_family' || familyCallOn());
   return [{ functionDeclarations: decl }];
@@ -1491,7 +1491,7 @@ function openSettings() {
   }
   $('sName').value = S.name || '';
   $('sCalm').checked = !!S.calmMode;
-  $('sShowFamily').checked = !!S.showFamily;
+  $('sShowFamily').checked = (S.showFamily !== false);
   renderLog();
   $('sSessionMin').value = S.sessionMin || '';
   $('sDailyMin').value = S.dailyMin || '';
