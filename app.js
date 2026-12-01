@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '12/01-3'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '12/01-4'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -74,8 +74,8 @@ function renderFamily() {
   for (const person of fam) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = person.name;
-    b.setAttribute('aria-label', `${person.name}に聞く`);
+    b.textContent = `${person.name}に電話`;
+    b.setAttribute('aria-label', `${person.name}に電話`);
     holdToPress(b, () => {
       if (st.ctx && st.ctx.state === 'suspended') st.ctx.resume();
       askFamily(person, b);
@@ -585,7 +585,7 @@ function systemPrompt() {
 - 家族：${list}。${you}の子どもたち。
 - 段差、車、火、刃物、薬の飲み間違いなど危ないことに気づいたら、いちばん先に伝える。
 ${familyCallOn() ? `- 薬・お金・契約など大事な判断が要るときは「念のため家族にも聞いてみましょうか」と勧める。
-- ${you}が「（家族の名前）に聞きたい」「（名前）に電話して」などと言ったら、その名前で call_family を呼ぶ。名前が分からなければ、だれにかけるか一言で聞く。` : `- 薬・お金・契約など大事な判断が要るときは「念のため家族にも確かめてください」と勧める。
+- ${you}が「（家族の名前）に電話して」「（名前）に見せたい」「（名前）に聞きたい」などと言ったら、その名前で call_family を呼ぶ。名前が分からなければ、だれにかけるか一言で聞く。` : `- 薬・お金・契約など大事な判断が要るときは「念のため家族にも確かめてください」と勧める。
 - このアプリから家族に電話をかけることはできない。電話してほしいと言われたら「電話は、いつもの電話でかけてください」と短く答える。`}
 
 【アプリからの合図】
@@ -620,7 +620,7 @@ const TOOLS = [{
     },
     {
       name: 'call_family',
-      description: 'いま写している写真とこれまでの答えを家族のひとりに送り、その人に電話をかける。ユーザーが家族に聞きたい・電話したいと言ったときに使う。',
+      description: '家族のひとりに電話をかける（家族に映像で見せたいときの連絡にも使う）。ユーザーが家族に電話したい・見せたい・聞きたいと言ったときに使う。',
       parameters: {
         type: 'OBJECT',
         properties: { name: { type: 'STRING', description: '電話する家族の名前（システムの指示にある名前のどれか）' } },
@@ -633,7 +633,7 @@ const TOOLS = [{
 async function connect() {
   clearTimeout(st.retryTimer);
   if (!st.wantOpen || st.sleeping || st.hiddenPaused) return;
-  if (st.inCall) return; // 家族と映像通話中はAIにつながない
+  if (st.inCall || st.waitingFamily) return; // 家族と映像通話中・待っている間はAIにつながない
   if (st.ws && st.ws.readyState <= 1) return;
   if (!navigator.onLine) { scheduleRetry(); return; }
 
@@ -902,7 +902,7 @@ async function handleTool(fc) {
       reply({ error: `家族の名前が分かりません。登録されているのは ${fam.map((p) => p.name).join('、') || 'だれもいません'}。` });
       return;
     }
-    reply({ result: `これから${person.name}さんに写真を送って電話をかけます。` });
+    reply({ result: `これから${person.name}さんに電話をかけます。` });
     const btn = [...$('family').children].find((b) => b.textContent === person.name);
     setTimeout(() => askFamily(person, btn), 300);
   } else {
@@ -956,6 +956,8 @@ function watchForFamily() {
 }
 async function startCall(name) {
   st.inCall = true;
+  st.waitingFamily = false;
+  clearTimeout(st.waitFamilyTimer);
   document.body.classList.add('incall'); // 通話中は家族ボタンを隠す
   st.callName = name;
   logEv('📞', `${name}さんが待っている → 映像通話`);
@@ -1161,41 +1163,49 @@ async function readPhoto(b64, focus, signal) {
 }
 
 // ---------- 家族に聞く ----------
+// 家族に電話をかける（映像で見せるための連絡）。写真は送らない。
+// 電話が終わってこの画面に戻ったら、しばらく家族が「見る用のページ」でつないでくるのを待つ。
+const WAIT_FAMILY_MS = 3 * 60 * 1000;
 async function askFamily(person, btn) {
   if (st.busySon) return;
+  const phone = (person.phone || '').replace(/[^\d+]/g, '');
+  const who = person.name;
   st.busySon = true;
   if (btn) btn.classList.add('busy');
   sound.press();
   stopPlayback();
-  const who = person.name;
-  setStatus(`${who}さんに送っています`, 'talking');
-  const phone = (person.phone || '').replace(/[^\d+]/g, '');
-  // 案内は1回にまとめる（送っている間に話す）
-  const saying = say(phone
-    ? `${who}さんに写真を送って、電話をかけます。電話の画面が出たら、緑のボタンを押してください。`
-    : `${who}さんの電話番号が設定されていません。`);
-
-  try {
-    if (S.hook) {
-      let photo = st.lastPhoto;
-      try { photo = await takePhoto(); } catch {}
-      const answer = [...st.answers.map((a) => a.text), st.answer].filter(Boolean).slice(-3).join('\n');
-      const question = st.questions.map((q) => q.text).slice(-3).join('\n');
-      await sendToHook({ to: who, image: photo, answer, question, viewLink: viewLink(S, who) });
-    }
-  } catch (e) {
-    st.lastError = '写真の送信: ' + (e && e.message);
-  }
-  await saying;
-
+  logEv('📞', `${who}に電話`);
   if (!phone) {
     setStatus('電話番号が未設定です', 'error');
     sound.error();
+    await say(`${who}さんの電話番号が設定されていません。`);
   } else {
+    setStatus(`${who}に 電話します`, 'talking');
+    await say(`${who}さんに電話します。電話の画面が出たら、緑のボタンを押してください。`);
+    st.expectFamily = who; // 戻ってきたら待つ
     location.href = 'tel:' + phone;
   }
   st.busySon = false;
   if (btn) btn.classList.remove('busy');
+}
+// 電話のあと：AIは止めたまま、家族がつないでくるのを待つ（最大3分）
+function waitForFamilyAfterCall() {
+  const who = st.expectFamily;
+  st.expectFamily = null;
+  st.waitingFamily = true;
+  st.ready = false;
+  stopFrames();
+  if (st.ws) { const w = st.ws; st.ws = null; w.close(1000, 'wait-family'); }
+  setStatus(`${who}を 待っています`, 'talking');
+  logEv('📞', `${who}がつないでくるのを待つ`);
+  clearTimeout(st.waitFamilyTimer);
+  st.waitFamilyTimer = setTimeout(() => {
+    if (!st.waitingFamily) return;
+    st.waitingFamily = false;
+    logEv('📞', '待ったがつながらなかったので、AIの会話に戻る');
+    st.lastActivity = Date.now();
+    connect();
+  }, WAIT_FAMILY_MS);
 }
 
 // Apps Script に送り、返事を返す：'ok'（届いた）/'ng'（合言葉が違う）/'no address' など。
@@ -1373,6 +1383,9 @@ function unlockToday() {
 function stopAll(reason = 'user', opts = {}) {
   if (st.stopping) return;
   if (st.inCall) endCall('おわる', { resume: false });
+  st.waitingFamily = false;
+  st.expectFamily = null;
+  clearTimeout(st.waitFamilyTimer);
   st.stopping = true;
   // 写真で読んでいる途中なら、それも止める
   clearInterval(st.ticker);
@@ -1451,7 +1464,8 @@ document.addEventListener('visibilitychange', async () => {
     if (st.ctx && st.ctx.state === 'suspended') { try { await st.ctx.resume(); } catch {} }
     try { await startMedia(); } catch {}
     keepScreenOn();
-    connect();
+    if (st.expectFamily) waitForFamilyAfterCall();
+    else connect();
   }
 });
 window.addEventListener('online', () => { if (st.wantOpen) connect(); });

@@ -52,13 +52,13 @@ html, body {
 #status.talking { color: var(--busy); }
 #status.error { color: #ff6b6b; }
 #family {
-  flex: 0 0 15%; /* 1〜2人（1段）のとき。3〜4人（2段）は下で少し高く */
+  flex: 0 0 12%; /* 1〜2人（1段）のとき。3〜4人（2段）は下で少し高く */
   display: grid; gap: 4px; padding: 4px;
   padding-bottom: max(env(safe-area-inset-bottom), 4px);
   grid-template-columns: 1fr 1fr;
 }
 #family.n1 { grid-template-columns: 1fr; }
-#family.n3, #family.n4 { flex-basis: 22%; }
+#family.n3, #family.n4 { flex-basis: 18%; }
 #family.n3 > button:last-child { grid-column: 1 / -1; }
 #family button, #startCover {
   border: 0; margin: 0; cursor: pointer; border-radius: 14px;
@@ -66,9 +66,9 @@ html, body {
   background: var(--accent); color: var(--accent-fg);
 }
 /* 名前はボタンいっぱいに大きく（幅と高さの両方に収まる大きさ） */
-#family button { padding: 0; line-height: 1; min-height: 0; overflow: hidden; font-size: min(11vw, 11dvh); }
-#family.n1 button { font-size: min(19vw, 11.5dvh); }
-#family.n3 button, #family.n4 button { font-size: min(11vw, 7.5dvh); }
+#family button { padding: 0; line-height: 1; min-height: 0; overflow: hidden; white-space: nowrap; font-size: min(6.5vw, 6dvh); }
+#family.n1 button { font-size: min(12vw, 8dvh); }
+#family.n3 button, #family.n4 button { font-size: min(6.5vw, 5dvh); }
 #family button.busy { background: #fff; }
 /* 長押し中：左から白く塗られていく */
 #family button { background-image: linear-gradient(#fff, #fff); background-repeat: no-repeat; background-size: 0% 100%; }
