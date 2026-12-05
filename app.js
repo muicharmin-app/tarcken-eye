@@ -11,13 +11,19 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '12/01-5'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '12/05-1'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
 // 混んでいて断られたら、次のAIに切り替える
 const OCR_MODELS = ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-pro-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
-const VOICE = 'Kore';
+const VOICE = 'Kore';               // 保存済みのお知らせの声（読み上げ用）の名前。会話のAIの声は aiVoice()
+const DEFAULT_AI_VOICE = 'Gero';    // 会話のAIの声：低くて、はっきり、親しみやすい男性の声
+// 会話のAIの声。設定で変えられる。使えなかったときは Kore に戻す
+function aiVoice() {
+  if (st.voiceFallback) return 'Kore';
+  return (S.voice || '').trim() || DEFAULT_AI_VOICE;
+}
 const IDLE_MS = 3 * 60 * 1000;     // 3分なにも話さなければ休む（料金の節約）
 const SLEEP_STOP_MS = 10 * 60 * 1000; // 休んだまま10分たったら、完全に終わる
 const YEN_PER_MIN = 8;             // 料金の目安（多めに見積もり）
@@ -656,13 +662,13 @@ async function connect() {
   st.ws = ws;
   st.ready = false;
 
-  logEv('🔌', `接続：${st.model}`);
+  logEv('🔌', `接続：${st.model}／声 ${aiVoice()}`);
   ws.onopen = () => {
     const setup = {
       model: st.model,
       generationConfig: {
         responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } },
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: aiVoice() } } },
       },
       // 声の聞き分け方。「物音で止まりにくくする」がオンなら、はっきりした声だけに反応する
       realtimeInputConfig: {
@@ -692,6 +698,11 @@ async function connect() {
   ws.onerror = () => {};
   ws.onclose = (ev) => {
     if (ws !== st.ws) return;
+    // 準備（setup）の段階で断られたら、声の名前が使えなかったのかもしれないので、Kore に戻して試す
+    if (!ws.setupOk && ev.code !== 1000 && !st.voiceFallback && aiVoice() !== 'Kore') {
+      logEv('🔌', `声「${aiVoice()}」が使えなかったので、Kore でつなぎ直す（${ev.code} ${ev.reason || ''}）`);
+      st.voiceFallback = true;
+    }
     st.ready = false;
     stopFrames();
     if (ev.code !== 1000) st.lastError = `切断 ${ev.code}: ${ev.reason || ''}`;
@@ -723,6 +734,7 @@ function send(obj) {
 
 function onServer(msg) {
   if (msg.setupComplete) {
+    if (st.ws) st.ws.setupOk = true;
     st.ready = true;
     st.retries = 0;
     st.lastActivity = Date.now();
@@ -1491,6 +1503,7 @@ function openSettings() {
   }
   $('sName').value = S.name || '';
   $('sCalm').checked = !!S.calmMode;
+  $('sVoice').value = S.voice || DEFAULT_AI_VOICE;
   $('sShowFamily').checked = (S.showFamily !== false);
   renderLog();
   $('sSessionMin').value = S.sessionMin || '';
@@ -1573,6 +1586,7 @@ function readForm() {
     name: $('sName').value.trim(),
     model: $('sModel').value,
     calmMode: $('sCalm').checked,
+    voice: $('sVoice').value.trim(),
     showFamily: $('sShowFamily').checked,
     sessionMin: parseInt($('sSessionMin').value, 10) || '',
     dailyMin: parseInt($('sDailyMin').value, 10) || '',
@@ -1593,7 +1607,7 @@ $('sSave').addEventListener('click', async () => {
   S = readForm();
   saveSettings(S);
   try { localStorage.removeItem('mite-auto-model2'); } catch {}
-  st.handle = null; st.greeted = false; st.lastError = '';
+  st.handle = null; st.greeted = false; st.lastError = ''; st.voiceFallback = false;
   $('settings').hidden = true;
   if (location.hash) history.replaceState(null, '', location.pathname);
   if (!st.ctx) st.ctx = new AudioContext();

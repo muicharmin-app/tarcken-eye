@@ -91,6 +91,17 @@
         <input id="sTurnPass" type="password" autocomplete="off" spellcheck="false">
       </label>
     </fieldset>
+    <label>AIの声（英字で名前を入れる。ふつうは Gero）
+      <input id="sVoice" type="text" list="voiceList" autocomplete="off" spellcheck="false" placeholder="Gero">
+      <datalist id="voiceList">
+        <option value="Gero">低い・はっきり・親しみやすい（男性）</option>
+        <option value="Kore">しっかりした（女性）</option>
+        <option value="Umbriel">のんびり（男性）</option>
+        <option value="Achird">親しみやすい（男性）</option>
+        <option value="Charon">分かりやすい（男性）</option>
+      </datalist>
+    </label>
+    <p class="note">声の見本は Google AI Studio の音声生成の画面で聞けます。使えない名前だったときは、自動で Kore になります。</p>
     <label>会話するAI（ふつうは「自動」のまま）
       <select id="sModel"><option value="">自動で選ぶ</option></select>
     </label>
