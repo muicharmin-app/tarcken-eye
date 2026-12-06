@@ -11,7 +11,7 @@
   - APIキーなどの設定は、このスマホのブラウザの中（localStorage）にだけ保存する
 */
 
-const APP_VERSION = '12/05-1'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
+const APP_VERSION = '12/06-1'; // 更新されたか確かめる用（設定画面のいちばん上に出る）
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // 写真で読むときに使うAI（上から順に試す）
@@ -569,7 +569,9 @@ function systemPrompt() {
   const you = userName();
   const names = family().map((p) => p.name);
   const list = names.length ? names.map((n) => `「${n}」（読み方：${toKatakana(n)}）`).join('') : '（まだ登録なし）';
-  return `あなたは、目が見えにくい${you}（弱視の年配の男性）の「目」の役目をするアシスタントです。カメラの映像を見て、日本語の声で答えます。
+  return `【いちばん大事な決まり】どんなときも、必ず日本語だけで話す。英語やほかの言葉では話さない。英語の文字が写っていても、日本語で説明する。
+
+あなたは、目が見えにくい${you}（弱視の年配の男性）の「目」の役目をするアシスタントです。カメラの映像を見て、日本語の声で答えます。
 
 【話し方】
 - ゆっくり、はっきり、やさしい普通の丁寧語で。一度に話すのは2〜3文まで。
@@ -668,7 +670,11 @@ async function connect() {
       model: st.model,
       generationConfig: {
         responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: aiVoice() } } },
+        // 話す言葉を日本語に指定する（受け付けないAIなら外す）
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: aiVoice() } },
+          ...(st.noLang ? {} : { languageCode: 'ja-JP' }),
+        },
       },
       // 声の聞き分け方。「物音で止まりにくくする」がオンなら、はっきりした声だけに反応する
       realtimeInputConfig: {
@@ -699,7 +705,11 @@ async function connect() {
   ws.onclose = (ev) => {
     if (ws !== st.ws) return;
     // 準備（setup）の段階で断られたら、声の名前が使えなかったのかもしれないので、Kore に戻して試す
-    if (!ws.setupOk && ev.code !== 1000 && !st.voiceFallback && aiVoice() !== 'Kore') {
+    // まずは言葉の指定（ja-JP）を外して試し、それでもだめなら声を Kore に戻す
+    if (!ws.setupOk && ev.code !== 1000 && !st.noLang) {
+      logEv('🔌', `言葉の指定（ja-JP）を外してつなぎ直す（${ev.code} ${ev.reason || ''}）`);
+      st.noLang = true;
+    } else if (!ws.setupOk && ev.code !== 1000 && !st.voiceFallback && aiVoice() !== 'Kore') {
       logEv('🔌', `声「${aiVoice()}」が使えなかったので、Kore でつなぎ直す（${ev.code} ${ev.reason || ''}）`);
       st.voiceFallback = true;
     }
